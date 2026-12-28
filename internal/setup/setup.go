@@ -117,9 +117,9 @@ func (e *Env) Store(ctx context.Context) error {
 	e.Report.Section("Infisical")
 	switch {
 	case len(changed) == 0:
-		e.Report.Found("%d secrets at %s", len(want), loc)
+		e.Report.Foundf("%d secrets at %s", len(want), loc)
 	case e.Check:
-		e.Report.Missing("%s at %s", strings.Join(names, ", "), loc)
+		e.Report.Missingf("%s at %s", strings.Join(names, ", "), loc)
 	default:
 		if err := e.Infisical.Set(ctx, loc, changed); err != nil {
 			return err
@@ -127,7 +127,7 @@ func (e *Env) Store(ctx context.Context) error {
 		for name, value := range changed {
 			have[name] = value
 		}
-		e.Report.Did("stored %s at %s", strings.Join(names, ", "), loc)
+		e.Report.Didf("stored %s at %s", strings.Join(names, ", "), loc)
 	}
 	return nil
 }
@@ -159,7 +159,7 @@ func (e *Env) Sync(ctx context.Context) error {
 		if !e.Check {
 			return err
 		}
-		r.Missing("a sync of %s to GitHub (%v)", loc, err)
+		r.Missingf("a sync of %s to GitHub (%v)", loc, err)
 	}
 
 	if required := e.Config.Infisical.Required; len(required) > 0 {
@@ -170,9 +170,9 @@ func (e *Env) Sync(ctx context.Context) error {
 		r.Section("Workflow secrets")
 		for _, name := range required {
 			if have[name] != "" {
-				r.Found("%s", name)
+				r.Foundf("%s", name)
 			} else {
-				r.Missing("%s: add it at %s in Infisical", name, loc)
+				r.Missingf("%s: add it at %s in Infisical", name, loc)
 			}
 		}
 	}
@@ -201,14 +201,14 @@ func (e *Env) sync(ctx context.Context, loc infisical.Location) error {
 	if existing != nil {
 		switch {
 		case !existing.Failed():
-			r.Found("sync of %s", label)
+			r.Foundf("sync of %s", label)
 		case e.Check:
-			r.Missing("a working sync of %s: its last run failed with %q", label, existing.LastMessage)
+			r.Missingf("a working sync of %s: its last run failed with %q", label, existing.LastMessage)
 		default:
 			if err := session.RunSync(ctx, existing.ID); err != nil {
 				return err
 			}
-			r.Did("started the sync of %s again: its last run failed with %q", label, existing.LastMessage)
+			r.Didf("started the sync of %s again: its last run failed with %q", label, existing.LastMessage)
 		}
 		return nil
 	}
@@ -233,14 +233,14 @@ func (e *Env) sync(ctx context.Context, loc infisical.Location) error {
 		}
 	}
 	if e.Check {
-		r.Missing("a sync of %s", label)
+		r.Missingf("a sync of %s", label)
 		return nil
 	}
 	name := "release-" + strings.Trim(notSlug.ReplaceAllString(strings.ToLower(repo), "-"), "-")
 	if err := session.CreateGitHubSync(ctx, name, projectID, connection, loc, owner, repo); err != nil {
 		return fmt.Errorf("Infisical did not create the sync of %s: %w", label, err)
 	}
-	r.Did("created the sync of %s", label)
+	r.Didf("created the sync of %s", label)
 	return nil
 }
 
@@ -253,7 +253,7 @@ func (e *Env) poll(ctx context.Context, find func() (string, error)) (string, er
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", fmt.Errorf("waiting for Apple: %w", ctx.Err())
 		case <-time.After(e.PollInterval):
 		}
 	}

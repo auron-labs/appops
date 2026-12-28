@@ -59,7 +59,7 @@ func newInit(d Deps) *cobra.Command {
 The app's identifier and name come from mygo.json when the directory has one,
 and from --id and --name otherwise.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(*cobra.Command, []string) error {
 			path := filepath.Join(d.Dir, config.FileName)
 			if _, err := os.Stat(path); err == nil && !force {
 				return fmt.Errorf("%s already exists: pass --force to replace it", path)
@@ -79,16 +79,13 @@ and from --id and --name otherwise.`,
 			}
 			file, err := os.Create(path)
 			if err != nil {
-				return err
+				return fmt.Errorf("writing %s: %w", config.FileName, err)
 			}
-			if err := configTemplate.Execute(file, values); err != nil {
-				file.Close()
-				return err
+			err = configTemplate.Execute(file, values)
+			if err := errors.Join(err, file.Close()); err != nil {
+				return fmt.Errorf("writing %s: %w", config.FileName, err)
 			}
-			if err := file.Close(); err != nil {
-				return err
-			}
-			fmt.Fprintf(d.Out, "Wrote %s. Review it, then run 'appops doctor' and 'appops check'.\n", path)
+			_, _ = fmt.Fprintf(d.Out, "Wrote %s. Review it, then run 'appops doctor' and 'appops check'.\n", path)
 			return nil
 		},
 	}
@@ -110,15 +107,19 @@ func detect(dir string) (app, error) {
 		return app{}, nil
 	}
 	if err != nil {
-		return app{}, err
+		return app{}, fmt.Errorf("reading mygo.json: %w", err)
 	}
 	var mygo struct {
 		Name       string `json:"name"`
 		Identifier string `json:"identifier"`
 		// Set for an app whose identifier on that platform was settled
 		// before it moved to MyGo.
-		IOS     struct{ Identifier string } `json:"ios"`
-		Android struct{ Identifier string } `json:"android"`
+		IOS struct {
+			Identifier string `json:"identifier"`
+		} `json:"ios"`
+		Android struct {
+			Identifier string `json:"identifier"`
+		} `json:"android"`
 	}
 	if err := json.Unmarshal(data, &mygo); err != nil {
 		return app{}, fmt.Errorf("mygo.json: %w", err)

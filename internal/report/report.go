@@ -12,29 +12,30 @@ type Report struct {
 	missing int
 }
 
+// New returns a report that writes to w.
 func New(w io.Writer) *Report { return &Report{w: w} }
 
 // Section starts a group of resources.
-func (r *Report) Section(name string) { fmt.Fprintf(r.w, "==> %s\n", name) }
+func (r *Report) Section(name string) { _, _ = fmt.Fprintf(r.w, "==> %s\n", name) }
 
-// Found reports a resource that is in place.
-func (r *Report) Found(format string, args ...any) { r.line("found  ", format, args...) }
+// Foundf reports a resource that is in place.
+func (r *Report) Foundf(format string, args ...any) { r.linef("found  ", format, args...) }
 
-// Missing reports a resource that is not in place and counts it.
-func (r *Report) Missing(format string, args ...any) {
+// Missingf reports a resource that is not in place and counts it.
+func (r *Report) Missingf(format string, args ...any) {
 	r.missing++
-	r.line("missing", format, args...)
+	r.linef("missing", format, args...)
 }
 
-// Did reports a change the run made.
-func (r *Report) Did(format string, args ...any) { r.line("done   ", format, args...) }
+// Didf reports a change the run made.
+func (r *Report) Didf(format string, args ...any) { r.linef("done   ", format, args...) }
 
-// Note reports something worth knowing that needs no action from the run.
-func (r *Report) Note(format string, args ...any) { r.line("note   ", format, args...) }
+// Notef reports something worth knowing that needs no action from the run.
+func (r *Report) Notef(format string, args ...any) { r.linef("note   ", format, args...) }
 
 // MissingCount is how many resources were reported missing.
 func (r *Report) MissingCount() int { return r.missing }
 
-func (r *Report) line(label, format string, args ...any) {
-	fmt.Fprintf(r.w, "    %s %s\n", label, fmt.Sprintf(format, args...))
+func (r *Report) linef(label, format string, args ...any) {
+	_, _ = fmt.Fprintf(r.w, "    %s %s\n", label, fmt.Sprintf(format, args...))
 }

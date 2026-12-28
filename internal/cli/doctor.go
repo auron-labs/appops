@@ -22,73 +22,75 @@ func (d Deps) doctor(ctx context.Context) error {
 	} {
 		out, err := d.Run.Run(ctx, run.Cmd{Name: tool[0], Args: []string{"--version"}, Dir: d.Dir})
 		if err != nil {
-			rep.Missing("%s: install it from %s", tool[0], tool[1])
+			rep.Missingf("%s: install it from %s", tool[0], tool[1])
 			continue
 		}
 		version, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-		rep.Found("%s", version)
+		rep.Foundf("%s", version)
 	}
 
 	rep.Section("Project")
 	project, err := config.Load(d.Dir)
 	if err != nil {
-		rep.Missing("%v", err)
+		rep.Missingf("%v", err)
 		return summary(d.Out, rep)
 	}
-	rep.Found("%s", config.FileName)
+	rep.Foundf("%s", config.FileName)
 	client := &infisical.Client{Run: d.Run, Dir: project.Dir, HTTP: d.HTTP}
 	app := project.Infisical.Location()
 
 	rep.Section("Infisical")
 	session, err := client.Login(ctx, app)
 	if err != nil {
-		rep.Missing("%v", err)
+		rep.Missingf("%v", err)
 		return summary(d.Out, rep)
 	}
-	rep.Found("login at %s", session.API)
+	rep.Foundf("login at %s", session.API)
 	if projectID, err := client.ProjectID(app); err != nil {
-		rep.Missing("%v", err)
+		rep.Missingf("%v", err)
 	} else if _, err := client.Secrets(ctx, app); err != nil {
-		rep.Missing("%v", err)
+		rep.Missingf("%v", err)
 	} else {
-		rep.Found("project %s", projectID)
+		rep.Foundf("project %s", projectID)
 	}
-	if connections, err := session.GitHubConnections(ctx); err != nil {
-		rep.Missing("the GitHub connections: %v", err)
-	} else if len(connections) == 0 {
-		rep.Missing("a GitHub connection: add one under Organization Settings > App Connections")
-	} else if len(connections) > 1 && project.GitHub.ConnectionID == "" {
-		rep.Missing("connection_id under [github]: Infisical has %d GitHub connections", len(connections))
-	} else {
-		rep.Found("GitHub connection")
+	connections, err := session.GitHubConnections(ctx)
+	switch {
+	case err != nil:
+		rep.Missingf("the GitHub connections: %v", err)
+	case len(connections) == 0:
+		rep.Missingf("a GitHub connection: add one under Organization Settings > App Connections")
+	case len(connections) > 1 && project.GitHub.ConnectionID == "":
+		rep.Missingf("connection_id under [github]: Infisical has %d GitHub connections", len(connections))
+	default:
+		rep.Foundf("GitHub connection")
 	}
 
 	rep.Section("Team")
 	team := project.Team.Infisical
 	if team.ProjectID == "" {
-		rep.Missing("the team's Infisical project: set project_id under [team.infisical] in %s", config.UserFile())
+		rep.Missingf("the team's Infisical project: set project_id under [team.infisical] in %s", config.UserFile())
 		return summary(d.Out, rep)
 	}
 	secrets, err := client.Secrets(ctx, team)
 	if err != nil {
-		rep.Missing("%v", err)
+		rep.Missingf("%v", err)
 		return summary(d.Out, rep)
 	}
 	need := func(what string, names ...string) {
 		for _, name := range names {
 			if secrets[name] == "" {
-				rep.Missing("%s: %s at %s of the team's Infisical project", what, name, team)
+				rep.Missingf("%s: %s at %s of the team's Infisical project", what, name, team)
 				return
 			}
 		}
-		rep.Found("%s", what)
+		rep.Foundf("%s", what)
 	}
 	if project.IOS != nil {
 		need("App Store Connect API key", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_CONTENTS")
 		if project.Team.AppleID == "" {
-			rep.Note("no Apple Account: set APPLE_ID, or apple_id under [team], before a run that creates an app record or assigns an App Group")
+			rep.Notef("no Apple Account: set APPLE_ID, or apple_id under [team], before a run that creates an app record or assigns an App Group")
 		} else {
-			rep.Found("Apple Account %s", project.Team.AppleID)
+			rep.Foundf("Apple Account %s", project.Team.AppleID)
 		}
 	}
 	if project.Android != nil {

@@ -25,12 +25,13 @@ deliberately out of scope. [docs/config.md](docs/config.md) is the reference for
 
 ```sh
 go build ./...
-go vet ./...
 go test ./...
-gofmt -l .          # must print nothing
+mise run check      # hk: golangci-lint, gofmt, secret scan, file hygiene
 ```
 
-Go comes from `mise.toml`.
+Go and the lint tools come from `mise.toml`; `hk.pkl` defines the checks and
+the Git hooks (`mise run setup` installs them). Commit messages follow
+Conventional Commits: release-please reads them to cut releases.
 
 ## Layout
 
@@ -49,14 +50,14 @@ Go comes from `mise.toml`.
 ## How the code is shaped
 
 - **A step checks, then acts.** Each resource is looked up first. Found: report
-  it. Missing in a check: `Report.Missing`. Missing in a setup: create it and
-  `Report.Did`. A step must not change anything when `Env.Check` is set.
+  it. Missing in a check: `Report.Missingf`. Missing in a setup: create it and
+  `Report.Didf`. A step must not change anything when `Env.Check` is set.
 - **External tools go through `run.Runner`.** Add an `asc` or `infisical` call as
   a method in `internal/asc` or `internal/infisical`, with explicit arguments and
   no shell. Before relying on a flag or a JSON field, read it in the tool's
   source or documentation; do not guess.
-- **`Report.Missing` decides the exit code.** A run that ends with anything
-  missing exits 1. Use `Note` for information that needs no action.
+- **`Report.Missingf` decides the exit code.** A run that ends with anything
+  missing exits 1. Use `Notef` for information that needs no action.
 - **Errors say what to do next**, in the user's terms: the setting to change, the
   command to run, or the page to open.
 

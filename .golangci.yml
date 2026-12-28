@@ -1,0 +1,74 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - asasalint
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - containedctx
+    - contextcheck
+    - copyloopvar
+    - durationcheck
+    - errname
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - gocheckcompilerdirectives
+    - gochecknoinits
+    - gocritic
+    - godot
+    - goprintffuncname
+    - gosec
+    - intrange
+    - makezero
+    - misspell
+    - musttag
+    - nakedret
+    - nilerr
+    - nilnil
+    - noctx
+    - nolintlint
+    - perfsprint
+    - prealloc
+    - predeclared
+    - revive
+    - sloglint
+    - testifylint
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+    - wrapcheck
+  disable:
+    # A lookup returns nil, nil when the resource is absent: each step checks
+    # for its resource before creating it.
+    - nilnil
+  settings:
+    gosec:
+      excludes:
+        # A CLI that reads the user's own project files by path.
+        - G304
+    wrapcheck:
+      # The internal packages already phrase their errors for the user; only
+      # errors from outside the module need wrapping.
+      ignore-package-globs:
+        - github.com/auron-labs/appops/*
+  exclusions:
+    rules:
+      # Errors are sentences for the user and often start with a product name
+      # (Infisical, Play Console).
+      - linters: [staticcheck]
+        text: "ST1005:"
+      # The tests' fakes return errors the way the real tools do and write only
+      # under t.TempDir.
+      - path: _test\.go
+        linters: [gosec, wrapcheck]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports

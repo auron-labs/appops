@@ -106,24 +106,27 @@ func newWorld(t *testing.T) *world {
 				mine = append(mine, sync)
 			}
 		}
-		json.NewEncoder(rw).Encode(map[string]any{"secretSyncs": mine})
+		w.reply(rw, map[string]any{"secretSyncs": mine})
 	})
 	api.HandleFunc("POST /api/v1/secret-syncs/github", func(rw http.ResponseWriter, req *http.Request) {
 		var body map[string]any
-		json.NewDecoder(req.Body).Decode(&body)
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			w.t.Errorf("sync request: %v", err)
+			return
+		}
 		body["id"] = fmt.Sprintf("sync-%d", len(w.syncs)+1)
 		body["syncStatus"] = "succeeded"
 		body["environment"] = map[string]any{"slug": body["environment"]}
 		body["folder"] = map[string]any{"path": body["secretPath"]}
 		w.syncs = append(w.syncs, body)
-		json.NewEncoder(rw).Encode(map[string]any{"secretSync": body})
+		w.reply(rw, map[string]any{"secretSync": body})
 	})
 	api.HandleFunc("POST /api/v1/secret-syncs/github/{id}/sync-secrets", func(rw http.ResponseWriter, req *http.Request) {
 		w.syncRuns++
-		json.NewEncoder(rw).Encode(map[string]any{"secretSync": map[string]any{"id": req.PathValue("id")}})
+		w.reply(rw, map[string]any{"secretSync": map[string]any{"id": req.PathValue("id")}})
 	})
 	api.HandleFunc("GET /api/v1/app-connections/github", func(rw http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(rw).Encode(map[string]any{"appConnections": w.connections})
+		w.reply(rw, map[string]any{"appConnections": w.connections})
 	})
 	w.api = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+loginToken {
@@ -137,14 +140,14 @@ func newWorld(t *testing.T) *world {
 	play := http.NewServeMux()
 	play.HandleFunc("POST /token", func(rw http.ResponseWriter, _ *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(rw, `{"access_token":"play-token","token_type":"Bearer","expires_in":3600}`)
+		_, _ = fmt.Fprint(rw, `{"access_token":"play-token","token_type":"Bearer","expires_in":3600}`)
 	})
 	play.HandleFunc("POST /androidpublisher/v3/applications/{pkg}/edits", func(rw http.ResponseWriter, _ *http.Request) {
 		if w.playStatus != http.StatusOK {
 			http.Error(rw, `{"error":{"message":"refused"}}`, w.playStatus)
 			return
 		}
-		fmt.Fprint(rw, `{"id":"edit-1"}`)
+		_, _ = fmt.Fprint(rw, `{"id":"edit-1"}`)
 	})
 	play.HandleFunc("DELETE /androidpublisher/v3/applications/{pkg}/edits/{id}", func(http.ResponseWriter, *http.Request) {})
 	w.play = httptest.NewServer(play)
@@ -152,7 +155,14 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-const loginToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl"
+// reply writes v as the JSON body of a fake API response.
+func (w *world) reply(rw http.ResponseWriter, v any) {
+	if err := json.NewEncoder(rw).Encode(v); err != nil {
+		w.t.Errorf("encoding a response: %v", err)
+	}
+}
+
+const loginToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl" // betterleaks:allow
 
 // Run is the run.Runner of the commands under test.
 func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {

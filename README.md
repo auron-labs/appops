@@ -51,13 +51,17 @@ project_id = "<the team project's ID>"
 
 ## Install
 
-There is no release yet. Build it from a checkout, with Go 1.27.5 or later:
+Install appops with [bin](https://github.com/aaronflorey/bin), which picks the
+release binary for your platform and keeps it up to date:
 
 ```sh
-git clone https://github.com/auron-labs/appops
-cd appops
-go install ./cmd/appops
+bin install github.com/auron-labs/appops
 ```
+
+Update it later with `bin update appops`. Without bin, download the archive for
+your platform from the
+[releases page](https://github.com/auron-labs/appops/releases/latest) and put
+`appops` on your `PATH`.
 
 ## Set up an app
 
@@ -167,3 +171,24 @@ missing.
 ## Error reporting
 
 appops reports its own failures to Sentry only when `APPOPS_SENTRY_DSN` is set.
+
+## Development
+
+The tools and tasks are defined in `mise.toml`:
+
+```sh
+mise run setup   # download modules and install the Git hooks
+mise run test
+mise run check   # every lint and format check; `mise run fix` applies fixes
+mise run build   # builds bin/appops
+```
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org).
+release-please keeps a release pull request open on `main`; merging it releases
+the next version, and
+[release-actions](https://github.com/auron-labs/release-actions) builds the
+binaries with GoReleaser and publishes the release.
+
+## License
+
+[MIT](LICENSE)

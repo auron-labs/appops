@@ -63,14 +63,15 @@ func (e *Error) Unwrap() error { return e.Err }
 // Exec runs tools as child processes.
 type Exec struct{}
 
+// Run starts the tool with the arguments as given, without a shell, and returns
+// its standard output.
 func (Exec) Run(ctx context.Context, c Cmd) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // running the named tool is this package's job; arguments never pass through a shell
 	cmd.Dir = c.Dir
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+	cmd.Env = slices.Concat(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(c.Unset, name)
-	})
-	cmd.Env = append(env, c.Env...)
+	}), c.Env)
 
 	var stdout, stderr bytes.Buffer
 	if c.Interactive {

@@ -37,24 +37,24 @@ func CheckAccess(ctx context.Context, playURL string, key []byte, pkg string) er
 	}
 	credentials, err := google.JWTConfigFromJSON(key, "https://www.googleapis.com/auth/androidpublisher")
 	if err != nil {
-		return err
+		return fmt.Errorf("reading the service account key: %w", err)
 	}
 	client := credentials.Client(ctx)
 	edits := playURL + "/androidpublisher/v3/applications/" + url.PathEscape(pkg) + "/edits"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, edits, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("opening an edit in Google Play: %w", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("opening an edit in Google Play: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return fmt.Errorf("Play Console has no app with this package: create it there, then upload its first bundle by hand")
+		return errors.New("Play Console has no app with this package: create it there, then upload its first bundle by hand")
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
 		return fmt.Errorf("%s may not release it: invite that account under Users and permissions in Play Console", email)
 	case resp.StatusCode/100 != 2:
@@ -76,7 +76,7 @@ func CheckAccess(ctx context.Context, playURL string, key []byte, pkg string) er
 	if json.Unmarshal(body, &edit) == nil && edit.ID != "" {
 		if req, err := http.NewRequestWithContext(ctx, http.MethodDelete, edits+"/"+url.PathEscape(edit.ID), nil); err == nil {
 			if resp, err := client.Do(req); err == nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			}
 		}
 	}

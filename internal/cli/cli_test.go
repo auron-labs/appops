@@ -327,7 +327,9 @@ func TestAndroidSetupStoresAKeystoreAndTheServiceAccount(t *testing.T) {
 func TestInitReadsTheAppFromMyGo(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, "")
-	os.Remove(filepath.Join(dir, "appops.toml"))
+	if err := os.Remove(filepath.Join(dir, "appops.toml")); err != nil {
+		t.Fatal(err)
+	}
 	mygo := `{"name": "Omnom", "identifier": "com.auronlabs.omnom", "android": {"identifier": "com.auronlabs.omnom.android"}}`
 	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(mygo), 0o600); err != nil {
 		t.Fatal(err)

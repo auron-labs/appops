@@ -1,0 +1,9 @@
+ls:
+  .go: snake_case
+
+ignore:
+  - .git
+  - .agents
+  - .claude
+  - bin
+  - dist

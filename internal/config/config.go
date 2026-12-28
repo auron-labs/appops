@@ -112,7 +112,7 @@ type user struct {
 func Find(dir string) (string, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("finding the project directory: %w", err)
 	}
 	for {
 		if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {

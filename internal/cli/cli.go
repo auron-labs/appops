@@ -183,7 +183,7 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 		return err
 	}
 	if missing := rep.MissingCount(); missing > 0 && check {
-		fmt.Fprintf(d.Out, "==> %d missing; nothing was changed\n", missing)
+		_, _ = fmt.Fprintf(d.Out, "==> %d missing; nothing was changed\n", missing)
 		return ErrMissing
 	}
 	return summary(d.Out, rep)
@@ -191,9 +191,9 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 
 func summary(out io.Writer, rep *report.Report) error {
 	if missing := rep.MissingCount(); missing > 0 {
-		fmt.Fprintf(out, "==> %d missing\n", missing)
+		_, _ = fmt.Fprintf(out, "==> %d missing\n", missing)
 		return ErrMissing
 	}
-	fmt.Fprintln(out, "==> Everything is in place")
+	_, _ = fmt.Fprintln(out, "==> Everything is in place")
 	return nil
 }

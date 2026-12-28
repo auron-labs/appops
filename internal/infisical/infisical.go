@@ -127,12 +127,12 @@ func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]strin
 	// A file keeps the values out of the process list.
 	dir, err := os.MkdirTemp("", "appops-")
 	if err != nil {
-		return err
+		return fmt.Errorf("making a directory for the secrets file: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	file := filepath.Join(dir, "secrets.env")
 	if err := os.WriteFile(file, env.Bytes(), 0o600); err != nil {
-		return err
+		return fmt.Errorf("writing the secrets file: %w", err)
 	}
 	args := append([]string{"secrets", "set", "--file", file, "--silent"}, scope(loc)...)
 	if _, err := c.cli(ctx, loc, args...); err != nil {
@@ -152,7 +152,7 @@ func (c *Client) ProjectID(loc Location) (string, error) {
 	}
 	dir, err := filepath.Abs(c.Dir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("finding the project directory: %w", err)
 	}
 	for {
 		if data, err := os.ReadFile(filepath.Join(dir, ".infisical.yaml")); err == nil {
@@ -228,13 +228,13 @@ func (s *Session) call(ctx context.Context, method, path string, body, into any)
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return fmt.Errorf("encoding the request to %s: %w", path, err)
 		}
 		payload = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, s.API+path, payload)
 	if err != nil {
-		return err
+		return fmt.Errorf("Infisical at %s: %w", s.API, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Content-Type", "application/json")
@@ -242,10 +242,10 @@ func (s *Session) call(ctx context.Context, method, path string, body, into any)
 	if err != nil {
 		return fmt.Errorf("Infisical at %s: %w", s.API, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return err
+		return fmt.Errorf("Infisical at %s: %w", s.API, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		var failure struct {

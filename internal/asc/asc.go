@@ -75,7 +75,7 @@ type apiTime struct{ time.Time }
 func (t *apiTime) UnmarshalJSON(data []byte) error {
 	var text string
 	if err := json.Unmarshal(data, &text); err != nil {
-		return err
+		return fmt.Errorf("reading a date: %w", err)
 	}
 	parsed, err := time.Parse(time.RFC3339, text)
 	if err != nil && len(text) >= 10 {

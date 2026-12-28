@@ -53,9 +53,9 @@ func (e *Env) IOS(ctx context.Context) error {
 	// Holds the private key and profiles for the length of the run.
 	work, err := os.MkdirTemp("", "appops-")
 	if err != nil {
-		return err
+		return fmt.Errorf("making a directory for the signing files: %w", err)
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }()
 	apple := &asc.Client{Run: e.Run, Key: key, AppleID: e.Config.Team.AppleID, Dir: work}
 	targets := cfg.Targets()
 
@@ -68,9 +68,9 @@ func (e *Env) IOS(ctx context.Context) error {
 		case err != nil:
 			return err
 		case bundles[i] != "":
-			r.Found("%s", target.BundleID)
+			r.Foundf("%s", target.BundleID)
 		case e.Check:
-			r.Missing("%s", target.BundleID)
+			r.Missingf("%s", target.BundleID)
 		default:
 			name := cfg.Name
 			if i > 0 {
@@ -79,7 +79,7 @@ func (e *Env) IOS(ctx context.Context) error {
 			if bundles[i], err = apple.CreateBundleID(ctx, target.BundleID, name); err != nil {
 				return err
 			}
-			r.Did("registered %s", target.BundleID)
+			r.Didf("registered %s", target.BundleID)
 		}
 	}
 
@@ -113,9 +113,9 @@ func (e *Env) IOS(ctx context.Context) error {
 		}
 		switch {
 		case granted:
-			r.Found("%s on every target", groups)
+			r.Foundf("%s on every target", groups)
 		case e.Check:
-			r.Missing("%s on every target, as far as the stored profiles show", groups)
+			r.Missingf("%s on every target, as far as the stored profiles show", groups)
 		default:
 			assigned, err := e.assignAppGroups(ctx, apple, bundles)
 			if err != nil {
@@ -138,7 +138,7 @@ func (e *Env) IOS(ctx context.Context) error {
 	teamID := ""
 	for i, target := range targets {
 		if bundles[i] == "" || signer == nil {
-			r.Missing("a profile for %s", target.BundleID)
+			r.Missingf("a profile for %s", target.BundleID)
 			continue
 		}
 		name := profileName(target.BundleID, signer.certificateID)
@@ -160,7 +160,7 @@ func (e *Env) IOS(ctx context.Context) error {
 		created := false
 		if id == "" {
 			if e.Check {
-				r.Missing("a profile for %s and this certificate", target.BundleID)
+				r.Missingf("a profile for %s and this certificate", target.BundleID)
 				continue
 			}
 			if id, err = apple.CreateAppStoreProfile(ctx, name, bundles[i], signer.certificateID); err != nil {
@@ -178,7 +178,7 @@ func (e *Env) IOS(ctx context.Context) error {
 		}
 		if missing := lacking(cfg.AppGroups, info.AppGroups()); len(missing) > 0 {
 			if e.Check {
-				r.Missing("%s in the profile of %s", strings.Join(missing, ", "), target.BundleID)
+				r.Missingf("%s in the profile of %s", strings.Join(missing, ", "), target.BundleID)
 				continue
 			}
 			// Of no use: the next run makes another.
@@ -189,15 +189,15 @@ func (e *Env) IOS(ctx context.Context) error {
 				target.BundleID, strings.Join(missing, ", "))
 		}
 		if profiles[i], err = os.ReadFile(path); err != nil {
-			return err
+			return fmt.Errorf("reading the profile of %s: %w", target.BundleID, err)
 		}
 		if i == 0 {
 			teamID = info.TeamID
 		}
 		if created {
-			r.Did("created %s", name)
+			r.Didf("created %s", name)
 		} else {
-			r.Found("%s", name)
+			r.Foundf("%s", name)
 		}
 	}
 
@@ -207,9 +207,9 @@ func (e *Env) IOS(ctx context.Context) error {
 	case err != nil:
 		return err
 	case appID != "":
-		r.Found("app %s", appID)
+		r.Foundf("app %s", appID)
 	case e.Check:
-		r.Missing("an app record for %s", cfg.BundleID)
+		r.Missingf("an app record for %s", cfg.BundleID)
 	default:
 		if err := apple.WebLogin(ctx, "there is no app record for "+cfg.BundleID); err != nil {
 			return err
@@ -224,12 +224,12 @@ func (e *Env) IOS(ctx context.Context) error {
 		if appID == "" {
 			return errors.New("the app record is created, but App Store Connect does not list it yet: run again in a few minutes")
 		}
-		r.Did("created app %s as %q", appID, cfg.Name)
+		r.Didf("created app %s as %q", appID, cfg.Name)
 	}
 
 	r.Section("TestFlight")
 	if appID == "" {
-		r.Missing("the %s group", cfg.TestFlightGroup)
+		r.Missingf("the %s group", cfg.TestFlightGroup)
 	} else if err := e.testFlight(ctx, apple, appID); err != nil {
 		return err
 	}
@@ -274,15 +274,15 @@ func (e *Env) capabilities(ctx context.Context, apple *asc.Client, target config
 		for _, capability := range listed {
 			switch {
 			case slices.Contains(have, capability):
-				r.Found("%s on %s", capability, target.BundleID)
+				r.Foundf("%s on %s", capability, target.BundleID)
 			case e.Check:
-				r.Missing("%s on %s", capability, target.BundleID)
+				r.Missingf("%s on %s", capability, target.BundleID)
 			default:
 				if err := apple.AddCapability(ctx, bundle, capability); err != nil {
 					return changed, err
 				}
 				changed = true
-				r.Did("turned on %s for %s", capability, target.BundleID)
+				r.Didf("turned on %s for %s", capability, target.BundleID)
 			}
 		}
 	}
@@ -301,13 +301,13 @@ func (e *Env) capabilities(ctx context.Context, apple *asc.Client, target config
 	}
 	switch {
 	case len(pending) == 0:
-		r.Found("what %s asks for on %s", target.Entitlements, target.BundleID)
+		r.Foundf("what %s asks for on %s", target.Entitlements, target.BundleID)
 	case e.Check:
 		for _, p := range pending {
 			if p.Command != "" {
-				r.Missing("%s on %s, which only your Apple Account can turn on: %s", p.Capability, target.BundleID, p.Command)
+				r.Missingf("%s on %s, which only your Apple Account can turn on: %s", p.Capability, target.BundleID, p.Command)
 			} else {
-				r.Missing("%s on %s", p.Capability, target.BundleID)
+				r.Missingf("%s on %s", p.Capability, target.BundleID)
 			}
 		}
 	default:
@@ -315,7 +315,7 @@ func (e *Env) capabilities(ctx context.Context, apple *asc.Client, target config
 			return changed, err
 		}
 		changed = true
-		r.Did("turned on %s for %s", strings.Join(names, ", "), target.BundleID)
+		r.Didf("turned on %s for %s", strings.Join(names, ", "), target.BundleID)
 	}
 	return changed, nil
 }
@@ -334,7 +334,7 @@ func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []
 		if err != nil {
 			// The portal sometimes refuses the listing. The profiles made
 			// next show whether the group is already on the identifiers.
-			r.Note("could not look up %s (%v)", group, err)
+			r.Notef("could not look up %s (%v)", group, err)
 			return changed, nil
 		}
 		if id == "" {
@@ -347,7 +347,7 @@ func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []
 			if id == "" {
 				return nil, fmt.Errorf("%s is registered, but the developer portal does not list it yet: run again in a few minutes", group)
 			}
-			r.Did("registered %s", group)
+			r.Didf("registered %s", group)
 		}
 		for i, bundle := range bundles {
 			assigned, err := apple.AssignAppGroup(ctx, id, bundle)
@@ -356,7 +356,7 @@ func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []
 			}
 			changed[i] = changed[i] || assigned
 		}
-		r.Did("assigned %s to every target", group)
+		r.Didf("assigned %s to every target", group)
 	}
 	return changed, nil
 }
@@ -395,9 +395,9 @@ func (e *Env) certificate(ctx context.Context, apple *asc.Client, work string) (
 
 	switch {
 	case signer != nil:
-		r.Found("certificate %s", signer.certificateID)
+		r.Foundf("certificate %s", signer.certificateID)
 	case e.Check:
-		r.Missing("a distribution certificate whose private key is in Infisical")
+		r.Missingf("a distribution certificate whose private key is in Infisical")
 		return nil, nil
 	default:
 		// Never a certificate that is only on the account: its private key
@@ -405,8 +405,8 @@ func (e *Env) certificate(ctx context.Context, apple *asc.Client, work string) (
 		if signer, err = createIdentity(ctx, apple, work); err != nil {
 			return nil, err
 		}
-		r.Did("created certificate %s", signer.certificateID)
-		r.Note("apps set up with an earlier certificate keep it until 'appops ios setup' runs in each")
+		r.Didf("created certificate %s", signer.certificateID)
+		r.Notef("apps set up with an earlier certificate keep it until 'appops ios setup' runs in each")
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(signer.p12)
@@ -414,14 +414,14 @@ func (e *Env) certificate(ctx context.Context, apple *asc.Client, work string) (
 		return signer, nil
 	}
 	if e.Check {
-		r.Missing("the certificate in the team's Infisical project, for the team's other apps")
+		r.Missingf("the certificate in the team's Infisical project, for the team's other apps")
 		return signer, nil
 	}
 	err = e.setTeam(ctx, map[string]string{"IOS_DISTRIBUTION_P12_B64": encoded, "IOS_DISTRIBUTION_P12_PASSWORD": signer.password})
 	if err != nil {
 		return nil, err
 	}
-	r.Did("stored the certificate in the team's Infisical project")
+	r.Didf("stored the certificate in the team's Infisical project")
 	return signer, nil
 }
 
@@ -441,21 +441,21 @@ func createIdentity(ctx context.Context, apple *asc.Client, work string) (*ident
 	}
 	random := make([]byte, 24)
 	if _, err := rand.Read(random); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("generating the certificate password: %w", err)
 	}
 	password := hex.EncodeToString(random)
 	if err := os.WriteFile(certPath, der, 0o600); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("writing the new certificate: %w", err)
 	}
 	if err := os.WriteFile(passwordPath, []byte(password), 0o600); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("writing the certificate password: %w", err)
 	}
 	if err := apple.ExportP12(ctx, certPath, keyPath, passwordPath, p12Path); err != nil {
 		return nil, err
 	}
 	p12, err := os.ReadFile(p12Path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the exported certificate: %w", err)
 	}
 	return &identity{certificateID: certificate.ID, p12: p12, password: password}, nil
 }
@@ -468,14 +468,14 @@ func (e *Env) testFlight(ctx context.Context, apple *asc.Client, appID string) e
 	case err != nil:
 		return err
 	case has:
-		r.Found("the %s group", cfg.TestFlightGroup)
+		r.Foundf("the %s group", cfg.TestFlightGroup)
 	case e.Check:
-		r.Missing("the %s group", cfg.TestFlightGroup)
+		r.Missingf("the %s group", cfg.TestFlightGroup)
 	default:
 		if err := apple.CreateInternalGroup(ctx, appID, cfg.TestFlightGroup); err != nil {
 			return err
 		}
-		r.Did("created the %s group", cfg.TestFlightGroup)
+		r.Didf("created the %s group", cfg.TestFlightGroup)
 	}
 
 	for _, email := range e.Config.Team.Testers {
@@ -485,18 +485,18 @@ func (e *Env) testFlight(ctx context.Context, apple *asc.Client, appID string) e
 				return err
 			}
 			if is {
-				r.Found("%s as a tester", email)
+				r.Foundf("%s as a tester", email)
 			} else {
-				r.Missing("%s as a tester", email)
+				r.Missingf("%s as a tester", email)
 			}
 			continue
 		}
 		// Internal groups take only App Store Connect users with access to
 		// the app, so one refused tester should not stop the run.
 		if err := apple.AddTester(ctx, appID, email, cfg.TestFlightGroup); err != nil {
-			r.Missing("%s in the %s group: %v", email, cfg.TestFlightGroup, err)
+			r.Missingf("%s in the %s group: %v", email, cfg.TestFlightGroup, err)
 		} else {
-			r.Found("%s in the %s group", email, cfg.TestFlightGroup)
+			r.Foundf("%s in the %s group", email, cfg.TestFlightGroup)
 		}
 	}
 	return nil
