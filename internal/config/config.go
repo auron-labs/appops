@@ -1,0 +1,286 @@
+// Package config loads a project's appops.toml and the user's own settings.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/auron-labs/appops/internal/infisical"
+)
+
+// FileName is the project's configuration file.
+const FileName = "appops.toml"
+
+// Project is a project's appops.toml, with the team settings resolved.
+type Project struct {
+	// Dir is the directory that holds appops.toml. Relative paths in the file
+	// start there, and the tools run there.
+	Dir string `toml:"-"`
+
+	Team      Team     `toml:"team"`
+	Infisical Secrets  `toml:"infisical"`
+	GitHub    GitHub   `toml:"github"`
+	IOS       *IOS     `toml:"ios"`
+	Android   *Android `toml:"android"`
+}
+
+// Team is what every app of one Apple team and Play account shares.
+type Team struct {
+	// AppleID is the Apple Account that signs in for the steps the API key
+	// cannot do.
+	AppleID string `toml:"apple_id"`
+	// Infisical is where the team's API key, distribution certificate and
+	// Play service account live.
+	Infisical infisical.Location `toml:"infisical"`
+}
+
+// Secrets is where the app's release secrets live in Infisical.
+type Secrets struct {
+	Profile   string `toml:"profile"`
+	ProjectID string `toml:"project_id"`
+	Env       string `toml:"env"`
+	Path      string `toml:"path"`
+	// Required names secrets that the release workflow needs and appops does
+	// not write, such as an error-reporting DSN.
+	Required []string `toml:"required"`
+}
+
+// Location is the folder the secrets are stored in.
+func (s Secrets) Location() infisical.Location {
+	return infisical.Location{Profile: s.Profile, ProjectID: s.ProjectID, Env: s.Env, Path: s.Path}
+}
+
+// GitHub is the repository whose Actions secrets Infisical keeps in sync.
+type GitHub struct {
+	// Repo is owner/name. Empty means the origin remote.
+	Repo string `toml:"repo"`
+	// ConnectionID picks the Infisical GitHub connection when there are several.
+	ConnectionID string `toml:"connection_id"`
+}
+
+// IOS is an app on App Store Connect and the targets that are signed with it.
+type IOS struct {
+	Target
+	// Name is the App Store name of the app record.
+	Name string `toml:"name"`
+	// SKU of a new app record. Empty means the bundle ID.
+	SKU string `toml:"sku"`
+	// AppGroups are shared by the app and every extension.
+	AppGroups       []string `toml:"app_groups"`
+	TestFlightGroup string   `toml:"testflight_group"`
+	Testers         []string `toml:"testers"`
+	Extensions      []Target `toml:"extension"`
+}
+
+// Target is one signed bundle: the app or one of its extensions.
+type Target struct {
+	BundleID string `toml:"bundle_id"`
+	// Entitlements is a plist whose keys decide the bundle ID's capabilities.
+	Entitlements string `toml:"entitlements"`
+	// Capabilities are App Store Connect capability types to turn on, for a
+	// target with no entitlements file.
+	Capabilities []string `toml:"capabilities"`
+	// Secret is the name the provisioning profile is stored under.
+	Secret string `toml:"secret"`
+}
+
+// Targets lists the app first, then its extensions.
+func (i *IOS) Targets() []Target {
+	return append([]Target{i.Target}, i.Extensions...)
+}
+
+// Android is an app on Google Play.
+type Android struct {
+	Package string `toml:"package"`
+}
+
+// user is the file of settings that apply to every project on this machine.
+type user struct {
+	Team Team `toml:"team"`
+}
+
+// Find returns the directory of the nearest appops.toml at or above dir.
+func Find(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no %s here or in a parent directory: run 'appops init'", FileName)
+		}
+		dir = parent
+	}
+}
+
+// Load reads the nearest appops.toml at or above dir and fills in the team
+// settings and the defaults.
+func Load(dir string) (*Project, error) {
+	dir, err := Find(dir)
+	if err != nil {
+		return nil, err
+	}
+	var p Project
+	if err := decode(filepath.Join(dir, FileName), &p); err != nil {
+		return nil, err
+	}
+	p.Dir = dir
+
+	var u user
+	if path := UserFile(); path != "" {
+		if err := decode(path, &u); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	p.Team = resolveTeam(p.Team, u.Team)
+
+	p.Infisical.Env = orDefault(p.Infisical.Env, "prod")
+	p.Infisical.Path = orDefault(p.Infisical.Path, "/release")
+	if p.IOS != nil {
+		p.IOS.SKU = orDefault(p.IOS.SKU, p.IOS.BundleID)
+		p.IOS.TestFlightGroup = orDefault(p.IOS.TestFlightGroup, "Internal")
+		p.IOS.Secret = orDefault(p.IOS.Secret, "IOS_PROVISIONING_PROFILE_B64")
+		for i := range p.IOS.Extensions {
+			ext := &p.IOS.Extensions[i]
+			ext.Secret = orDefault(ext.Secret, extensionSecret(ext.BundleID))
+		}
+	}
+	return &p, p.validate()
+}
+
+// UserFile is the path of the user's own settings, or "" when the home
+// directory is unknown.
+func UserFile() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		if runtime.GOOS == "windows" {
+			dir, _ = os.UserConfigDir()
+		} else if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, ".config")
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "appops", "config.toml")
+}
+
+func decode(path string, into any) error {
+	meta, err := toml.DecodeFile(path, into)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return fmt.Errorf("%s: unknown setting %s", path, unknown[0])
+	}
+	return nil
+}
+
+// resolveTeam takes each setting from the project, then the user's file, then
+// the environment.
+func resolveTeam(project, user Team) Team {
+	t := Team{
+		AppleID: firstSet(os.Getenv("APPLE_ID"), project.AppleID, user.AppleID),
+		Infisical: infisical.Location{
+			Profile:   firstSet(project.Infisical.Profile, user.Infisical.Profile),
+			ProjectID: firstSet(project.Infisical.ProjectID, user.Infisical.ProjectID, os.Getenv("ASC_KEY_INFISICAL_PROJECT_ID")),
+			Env:       firstSet(project.Infisical.Env, user.Infisical.Env, os.Getenv("ASC_KEY_INFISICAL_ENV"), "prod"),
+			Path:      firstSet(project.Infisical.Path, user.Infisical.Path, os.Getenv("ASC_KEY_INFISICAL_PATH"), "/"),
+		},
+	}
+	return t
+}
+
+var (
+	secretName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	repoName   = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
+)
+
+func (p *Project) validate() error {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%s: %s", filepath.Join(p.Dir, FileName), fmt.Sprintf(format, args...))
+	}
+	for name, path := range map[string]string{"infisical.path": p.Infisical.Path, "team.infisical.path": p.Team.Infisical.Path} {
+		if !strings.HasPrefix(path, "/") {
+			return fail("%s must start with /", name)
+		}
+	}
+	if p.GitHub.Repo != "" && !repoName.MatchString(p.GitHub.Repo) {
+		return fail("github.repo must be owner/name")
+	}
+	for _, name := range p.Infisical.Required {
+		if !secretName.MatchString(name) {
+			return fail("infisical.required: %q is not a secret name", name)
+		}
+	}
+	if p.IOS != nil {
+		if p.IOS.BundleID == "" || p.IOS.Name == "" {
+			return fail("[ios] needs bundle_id and name")
+		}
+		seenID, seenSecret := map[string]bool{}, map[string]bool{}
+		for _, target := range p.IOS.Targets() {
+			if target.BundleID == "" {
+				return fail("every [[ios.extension]] needs bundle_id")
+			}
+			if seenID[target.BundleID] {
+				return fail("bundle ID %s is listed twice", target.BundleID)
+			}
+			if !secretName.MatchString(target.Secret) {
+				return fail("%s: secret %q is not a secret name", target.BundleID, target.Secret)
+			}
+			if seenSecret[target.Secret] {
+				return fail("%s: another target already stores its profile as %s; set secret", target.BundleID, target.Secret)
+			}
+			seenID[target.BundleID], seenSecret[target.Secret] = true, true
+		}
+	}
+	if p.Android != nil && p.Android.Package == "" {
+		return fail("[android] needs package")
+	}
+	return nil
+}
+
+// Path resolves a path from appops.toml against the file's directory.
+func (p *Project) Path(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(p.Dir, path)
+}
+
+var notSecretChar = regexp.MustCompile(`[^A-Z0-9]`)
+
+// extensionSecret names an extension's profile after the last part of its
+// bundle ID: IOS_SHARE_PROVISIONING_PROFILE_B64 for com.example.app.share.
+func extensionSecret(bundleID string) string {
+	last := bundleID[strings.LastIndex(bundleID, ".")+1:]
+	return "IOS_" + notSecretChar.ReplaceAllString(strings.ToUpper(last), "_") + "_PROVISIONING_PROFILE_B64"
+}
+
+func orDefault(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func firstSet(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

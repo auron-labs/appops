@@ -1,0 +1,130 @@
+# Configuration reference
+
+appops reads two TOML files and a few environment variables. Neither file holds
+a secret.
+
+| File | Scope | Commit it |
+| --- | --- | --- |
+| `appops.toml` | One app. Found in the current directory or the nearest parent. | Yes |
+| `~/.config/appops/config.toml` | Every app on this machine. `$XDG_CONFIG_HOME/appops/config.toml` when that variable is set; `%AppData%\appops\config.toml` on Windows. | No |
+
+A setting that appops does not know is an error, so a misspelled name is
+reported instead of ignored.
+
+## appops.toml
+
+Relative paths start at the directory of `appops.toml`. The `infisical` and
+`git` commands run there too.
+
+```toml
+[infisical]
+path = "/release"
+required = ["SENTRY_DSN"]
+
+[ios]
+bundle_id = "com.example.app"
+name = "Example"
+entitlements = "ios/App.entitlements"
+app_groups = ["group.com.example.app"]
+testers = ["you@example.com"]
+
+[[ios.extension]]
+bundle_id = "com.example.app.share"
+entitlements = "ios/ShareExtension/ShareExtension.entitlements"
+
+[android]
+package = "com.example.app"
+```
+
+### `[infisical]`
+
+Where the app's release secrets are stored.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `profile` | The profile the `infisical` CLI selects for the directory | A login profile, as `infisical profile list` names it |
+| `project_id` | `INFISICAL_PROJECT_ID`, then the project `infisical init` linked | The app's Infisical project |
+| `env` | `prod` | The environment's slug |
+| `path` | `/release` | The folder. Infisical sends everything in it to GitHub, so keep it for release secrets |
+| `required` | none | Names of secrets the release workflow needs that appops does not write. `appops check` reports the ones the folder lacks |
+
+### `[github]`
+
+| Setting | Default | |
+| --- | --- | --- |
+| `repo` | The `origin` remote | `owner/name` of the repository that receives the secrets |
+| `connection_id` | The only GitHub connection | The Infisical GitHub connection the sync uses. Required when the organization has several |
+
+### `[ios]`
+
+Leave the section out for an app that does not ship on iOS.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `bundle_id` | required | The app's bundle identifier. It cannot be renamed once an app record takes it |
+| `name` | required | The App Store name of the app record. Apple wants it unique across the store. It is also the name of new bundle IDs and App Groups |
+| `sku` | `bundle_id` | The SKU of a new app record |
+| `entitlements` | none | The app's entitlements plist. appops turns on the capabilities its keys ask for |
+| `capabilities` | none | Capability types to turn on, such as `PUSH_NOTIFICATIONS` or `ICLOUD`, for a target with no entitlements file. Use the names `asc bundle-ids capabilities add` takes |
+| `app_groups` | none | App Groups shared by the app and every extension. Each is registered, assigned to every target and checked in every profile |
+| `testflight_group` | `Internal` | The internal TestFlight group, which gets every build |
+| `testers` | none | Emails to add to that group. An internal group takes only App Store Connect users with access to the app |
+| `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
+
+A target can use `entitlements`, `capabilities` or both.
+
+### `[[ios.extension]]`
+
+One table for each app extension, such as a share extension or a widget. Each
+gets a bundle ID and a provisioning profile of its own.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `bundle_id` | required | The extension's bundle identifier |
+| `entitlements` | none | As for the app |
+| `capabilities` | none | As for the app |
+| `secret` | `IOS_<NAME>_PROVISIONING_PROFILE_B64` | The name its profile is stored under. `<NAME>` is the last part of the bundle ID in capitals: `IOS_SHARE_PROVISIONING_PROFILE_B64` for `com.example.app.share`. Set it when two extensions would get the same name |
+
+### `[android]`
+
+Leave the section out for an app that does not ship on Android.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `package` | required | The app's package name in Google Play |
+
+### `[team]`
+
+The same settings as in the user's file, below. A value here wins over the
+user's file, for a project that belongs to another team.
+
+## ~/.config/appops/config.toml
+
+What every app of one Apple team and Play account shares.
+
+```toml
+[team]
+apple_id = "you@example.com"
+
+[team.infisical]
+project_id = "<the team project's ID>"
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `team.apple_id` | none | The Apple Account that signs in when a run creates an app record or assigns an App Group |
+| `team.infisical.project_id` | required | The Infisical project that holds the team's API key, distribution certificate and Play service account |
+| `team.infisical.env` | `prod` | |
+| `team.infisical.path` | `/` | |
+| `team.infisical.profile` | The profile the `infisical` CLI selects | For a team project in another organization or instance |
+
+## Environment variables
+
+| Variable | |
+| --- | --- |
+| `APPLE_ID` | Wins over `team.apple_id` |
+| `ASC_KEY_INFISICAL_PROJECT_ID`, `ASC_KEY_INFISICAL_ENV`, `ASC_KEY_INFISICAL_PATH` | The team's Infisical project, when neither file sets it |
+| `INFISICAL_PROJECT_ID` | The app's Infisical project, when `appops.toml` does not set it |
+| `INFISICAL_PROFILE` | Read by the `infisical` CLI: the login profile, when `appops.toml` does not set one |
+| `INFISICAL_DOMAIN` | The Infisical instance. Needed only with an `infisical` CLI too old to have `infisical profile current` |
+| `APPOPS_SENTRY_DSN` | Where appops reports its own failures. Unset means nowhere |

@@ -1,0 +1,367 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pavlo-v-chernykh/keystore-go/v4"
+
+	"github.com/auron-labs/appops/internal/cli"
+)
+
+const omnom = `
+[team]
+apple_id = "dev@example.com"
+[team.infisical]
+project_id = "team-project"
+
+[infisical]
+path = "/testflight"
+
+[ios]
+bundle_id = "com.auronlabs.omnom"
+name = "Omnom Recipes"
+entitlements = "App.entitlements"
+app_groups = ["group.com.auronlabs.omnom"]
+testers = ["dev@example.com"]
+
+[[ios.extension]]
+bundle_id = "com.auronlabs.omnom.share"
+`
+
+// project makes a directory linked to the app's Infisical project, with an
+// appops.toml and an entitlements file that asks for iCloud.
+func project(t *testing.T, config string) string {
+	t.Helper()
+	// Nothing from the machine the tests run on.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, name := range []string{"APPLE_ID", "ASC_KEY_INFISICAL_PROJECT_ID", "ASC_KEY_INFISICAL_ENV", "ASC_KEY_INFISICAL_PATH", "INFISICAL_PROJECT_ID", "INFISICAL_DOMAIN", "INFISICAL_API_URL"} {
+		t.Setenv(name, "")
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"appops.toml":      config,
+		".infisical.json":  `{"workspaceId":"app-project"}`,
+		"App.entitlements": "ICLOUD\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// appops runs the command line in dir against the world.
+func appops(w *world, dir string, args ...string) (string, error) {
+	var out bytes.Buffer
+	cmd := cli.New(cli.Deps{
+		Version:      "test",
+		Dir:          dir,
+		Out:          &out,
+		Run:          w,
+		HTTP:         http.DefaultClient,
+		Now:          time.Now,
+		PollInterval: time.Millisecond,
+		PlayURL:      w.play.URL,
+	})
+	cmd.SetArgs(args)
+	cmd.SetErr(&out)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func TestIOSSetupCreatesEverythingOnceAndStoresIt(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom)
+
+	out, err := appops(w, dir, "ios", "setup")
+	if err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+
+	app, share := w.bundleIDs["com.auronlabs.omnom"], w.bundleIDs["com.auronlabs.omnom.share"]
+	if app == "" || share == "" {
+		t.Fatalf("bundle IDs not registered: %v", w.bundleIDs)
+	}
+	if !slices.Contains(w.capabilities[app], "ICLOUD") {
+		t.Errorf("the app's entitlements ask for iCloud, but its capabilities are %v", w.capabilities[app])
+	}
+	for _, bundle := range []string{app, share} {
+		if !slices.Contains(w.capabilities[bundle], "APP_GROUPS") || len(w.assigned[bundle]) != 1 {
+			t.Errorf("%s has capabilities %v and groups %v", bundle, w.capabilities[bundle], w.assigned[bundle])
+		}
+	}
+	if len(w.certificates) != 1 || len(w.profiles) != 2 {
+		t.Fatalf("want 1 certificate and 2 profiles, got %d and %d", len(w.certificates), len(w.profiles))
+	}
+	if w.webLogins != 1 {
+		t.Errorf("signed in to the Apple Account %d times, want once", w.webLogins)
+	}
+	if !slices.Contains(w.testers["6850000001"], "dev@example.com") {
+		t.Errorf("tester not added: %v", w.testers)
+	}
+
+	stored := w.folders["app-project|prod|/testflight"]
+	for _, name := range []string{
+		"ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64", "ASC_APP_ID", "APPLE_TEAM_ID", "IOS_BUNDLE_ID",
+		"IOS_DISTRIBUTION_P12_B64", "IOS_DISTRIBUTION_P12_PASSWORD", "IOS_PROVISIONING_PROFILE_B64", "IOS_SHARE_PROVISIONING_PROFILE_B64",
+	} {
+		if stored[name] == "" {
+			t.Errorf("%s was not stored", name)
+		}
+	}
+	if stored["ASC_APP_ID"] != "6850000001" || stored["APPLE_TEAM_ID"] != "TEAM123" {
+		t.Errorf("stored app %q and team %q", stored["ASC_APP_ID"], stored["APPLE_TEAM_ID"])
+	}
+	team := w.folders["team-project|prod|/"]
+	if team["IOS_DISTRIBUTION_P12_B64"] != stored["IOS_DISTRIBUTION_P12_B64"] || team["IOS_DISTRIBUTION_P12_B64"] == "" {
+		t.Error("the team's project does not hold the certificate the app stores")
+	}
+	if len(w.syncs) != 1 {
+		t.Fatalf("want 1 sync, got %d", len(w.syncs))
+	}
+	destination := w.syncs[0]["destinationConfig"].(map[string]any)
+	if destination["owner"] != "auron-labs" || destination["repo"] != "omnom" || w.syncs[0]["secretPath"] != "/testflight" {
+		t.Errorf("sync goes to %v from %v", destination, w.syncs[0]["secretPath"])
+	}
+	for _, secret := range []string{stored["IOS_DISTRIBUTION_P12_PASSWORD"], stored["IOS_DISTRIBUTION_P12_B64"], stored["ASC_PRIVATE_KEY_B64"]} {
+		if strings.Contains(out, secret) {
+			t.Error("the output holds a secret value")
+		}
+	}
+
+	// A second run finds every resource.
+	changes, writes := len(w.changes), w.writes
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("second ios setup: %v\n%s", err, out)
+	}
+	if len(w.changes) != changes || w.writes != writes || len(w.syncs) != 1 || w.webLogins != 1 {
+		t.Errorf("the second run changed something: %v, %d writes, %d syncs, %d sign-ins",
+			w.changes[changes:], w.writes-writes, len(w.syncs), w.webLogins)
+	}
+	out, err = appops(w, dir, "check")
+	if err != nil || !strings.Contains(out, "Everything is in place") {
+		t.Errorf("check after setup: %v\n%s", err, out)
+	}
+}
+
+func TestCheckReportsWhatIsMissingAndChangesNothing(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+"\n[android]\npackage = \"com.auronlabs.omnom\"\n")
+
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) {
+		t.Fatalf("check on a new app: %v\n%s", err, out)
+	}
+	if len(w.changes) != 0 || w.writes != 0 || len(w.syncs) != 0 || w.webLogins != 0 {
+		t.Errorf("check changed something: %v, %d writes, %d syncs", w.changes, w.writes, len(w.syncs))
+	}
+	if _, ok := w.folders["app-project|prod|/testflight"]; ok {
+		t.Error("check created the Infisical folder")
+	}
+	for _, want := range []string{
+		"missing com.auronlabs.omnom.share",
+		"missing a distribution certificate",
+		"missing an app record for com.auronlabs.omnom",
+		"missing an upload keystore",
+		"missing the team's Play service account",
+		"missing a sync of /testflight in prod to auron-labs/omnom",
+		"nothing was changed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check does not report %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestIOSSetupReplacesProfilesWhenACapabilityIsAdded(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom)
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	before := w.folders["app-project|prod|/testflight"]["IOS_PROVISIONING_PROFILE_B64"]
+	shareBefore := w.folders["app-project|prod|/testflight"]["IOS_SHARE_PROVISIONING_PROFILE_B64"]
+
+	if err := os.WriteFile(filepath.Join(dir, "App.entitlements"), []byte("ICLOUD\nPUSH_NOTIFICATIONS\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup after the change: %v\n%s", err, out)
+	}
+
+	stored := w.folders["app-project|prod|/testflight"]
+	if stored["IOS_PROVISIONING_PROFILE_B64"] == before {
+		t.Error("the app still stores the profile made before push notifications were turned on")
+	}
+	if stored["IOS_SHARE_PROVISIONING_PROFILE_B64"] != shareBefore {
+		t.Error("the extension's profile was replaced, though nothing about it changed")
+	}
+	if len(w.profiles) != 2 || len(w.certificates) != 1 {
+		t.Errorf("want the stale profile gone and the certificate kept, got %d profiles and %d certificates", len(w.profiles), len(w.certificates))
+	}
+}
+
+func TestIOSSetupAdoptsTheCertificateAnAppAlreadyStores(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom)
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	// As after a setup by the tool this one replaces: only the app's own
+	// project holds the certificate.
+	team := w.folders["team-project|prod|/"]
+	delete(team, "IOS_DISTRIBUTION_P12_B64")
+	delete(team, "IOS_DISTRIBUTION_P12_PASSWORD")
+
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	if len(w.certificates) != 1 {
+		t.Errorf("a new certificate was created: the account now has %d", len(w.certificates))
+	}
+	if team["IOS_DISTRIBUTION_P12_B64"] != w.folders["app-project|prod|/testflight"]["IOS_DISTRIBUTION_P12_B64"] {
+		t.Error("the team's project was not given the app's certificate")
+	}
+}
+
+func TestIOSSetupStopsWhenATargetLacksItsAppGroup(t *testing.T) {
+	w := newWorld(t)
+	w.appGroupsBroken = true
+	dir := project(t, omnom)
+
+	out, err := appops(w, dir, "ios", "setup")
+	if err == nil || !strings.Contains(err.Error(), "does not have the App Group group.com.auronlabs.omnom") {
+		t.Fatalf("want the missing App Group named, got %v\n%s", err, out)
+	}
+	if len(w.profiles) != 0 {
+		t.Errorf("a profile without the App Group was left on the account: %d", len(w.profiles))
+	}
+	if _, stored := w.folders["app-project|prod|/testflight"]["IOS_PROVISIONING_PROFILE_B64"]; stored {
+		t.Error("a profile without the App Group was stored")
+	}
+}
+
+func TestSetupRestartsAFailedSyncAndNamesMissingWorkflowSecrets(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, strings.Replace(omnom, `path = "/testflight"`, "path = \"/testflight\"\nrequired = [\"SENTRY_DSN\"]", 1))
+	if out, err := appops(w, dir, "ios", "setup"); !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "missing SENTRY_DSN") {
+		t.Fatalf("want SENTRY_DSN reported missing, got %v\n%s", err, out)
+	}
+	w.folders["app-project|prod|/testflight"]["SENTRY_DSN"] = "https://key@sentry.example/1"
+	w.syncs[0]["syncStatus"] = "failed"
+	w.syncs[0]["lastSyncMessage"] = "Resource not accessible by integration"
+
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "Resource not accessible by integration") {
+		t.Errorf("check does not report the failed sync: %v\n%s", err, out)
+	}
+	if out, err := appops(w, dir, "ios", "setup"); err != nil || w.syncRuns != 1 {
+		t.Errorf("setup ran the failed sync %d times, want once: %v\n%s", w.syncRuns, err, out)
+	}
+}
+
+func TestAndroidSetupStoresAKeystoreAndTheServiceAccount(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, "[team.infisical]\nproject_id = \"team-project\"\n\n[android]\npackage = \"com.auronlabs.omnom\"\n")
+
+	out, err := appops(w, dir, "android", "setup", "--service-account", w.serviceAccount(t.TempDir()))
+	if err != nil {
+		t.Fatalf("android setup: %v\n%s", err, out)
+	}
+	stored := w.folders["app-project|prod|/release"]
+	jks, err := base64.StdEncoding.DecodeString(stored["ANDROID_KEYSTORE_B64"])
+	if err != nil || len(jks) == 0 {
+		t.Fatalf("no keystore stored: %v", err)
+	}
+	password := []byte(stored["ANDROID_KEYSTORE_PASSWORD"])
+	store := keystore.New()
+	if err := store.Load(bytes.NewReader(jks), password); err != nil {
+		t.Fatalf("the stored keystore does not open with its stored password: %v", err)
+	}
+	if _, err := store.GetPrivateKeyEntry(stored["ANDROID_KEY_ALIAS"], password); err != nil {
+		t.Errorf("the keystore has no key under the stored alias %q: %v", stored["ANDROID_KEY_ALIAS"], err)
+	}
+	if stored["PLAY_SERVICE_ACCOUNT_B64"] == "" || stored["PLAY_SERVICE_ACCOUNT_B64"] != w.folders["team-project|prod|/"]["PLAY_SERVICE_ACCOUNT_B64"] {
+		t.Error("the service account is not in both the team's project and the app's folder")
+	}
+	if !strings.Contains(out, "release@example.iam.gserviceaccount.com") || len(w.syncs) != 1 {
+		t.Errorf("want the service account named and one sync, got %d syncs:\n%s", len(w.syncs), out)
+	}
+
+	// The key Google Play knows must never be replaced.
+	if out, err := appops(w, dir, "android", "setup"); err != nil {
+		t.Fatalf("second android setup: %v\n%s", err, out)
+	}
+	if w.folders["app-project|prod|/release"]["ANDROID_KEYSTORE_B64"] != stored["ANDROID_KEYSTORE_B64"] {
+		t.Error("the second run replaced the upload keystore")
+	}
+
+	w.playStatus = http.StatusNotFound
+	out, err = appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "Play Console has no app with this package") {
+		t.Errorf("check with no app in Play Console: %v\n%s", err, out)
+	}
+}
+
+func TestInitReadsTheAppFromMyGo(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, "")
+	os.Remove(filepath.Join(dir, "appops.toml"))
+	mygo := `{"name": "Omnom", "identifier": "com.auronlabs.omnom", "android": {"identifier": "com.auronlabs.omnom.android"}}`
+	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(mygo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := appops(w, dir, "init"); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	// The team's project comes from the user's own settings.
+	settings := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "appops", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("[team.infisical]\nproject_id = \"team-project\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
+	for _, want := range []string{`bundle_id = "com.auronlabs.omnom"`, `name = "Omnom"`, `package = "com.auronlabs.omnom.android"`} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("appops.toml lacks %s:\n%s", want, written)
+		}
+	}
+	// What init writes is a configuration the other commands accept.
+	if _, err := appops(w, dir, "check"); !errors.Is(err, cli.ErrMissing) {
+		t.Errorf("check with the written appops.toml: %v", err)
+	}
+	if _, err := appops(w, dir, "init"); err == nil {
+		t.Error("init replaced an existing appops.toml without --force")
+	}
+}
+
+func TestConfigErrorsNameTheSetting(t *testing.T) {
+	w := newWorld(t)
+	for name, tc := range map[string]struct{ config, want string }{
+		"unknown setting": {"[ios]\nbundle_id = \"a.b\"\nname = \"A\"\nbundel = 1\n", "unknown setting ios.bundel"},
+		"no app name":     {"[ios]\nbundle_id = \"a.b\"\n", "[ios] needs bundle_id and name"},
+		"profile secrets collide": {
+			"[ios]\nbundle_id = \"a.b\"\nname = \"A\"\n[[ios.extension]]\nbundle_id = \"a.b.share\"\n[[ios.extension]]\nbundle_id = \"a.c.share\"\n",
+			"already stores its profile as IOS_SHARE_PROVISIONING_PROFILE_B64",
+		},
+		"no platform": {"[infisical]\nenv = \"prod\"\n", "no [ios] or [android]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := appops(w, project(t, tc.config), "check")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want an error with %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

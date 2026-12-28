@@ -1,0 +1,199 @@
+// Package cli is the appops command tree.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/auron-labs/appops/internal/android"
+	"github.com/auron-labs/appops/internal/config"
+	"github.com/auron-labs/appops/internal/infisical"
+	"github.com/auron-labs/appops/internal/report"
+	"github.com/auron-labs/appops/internal/run"
+	"github.com/auron-labs/appops/internal/setup"
+)
+
+// ErrMissing is returned when a run ends with resources still missing. The
+// report has already named them.
+var ErrMissing = errors.New("resources are missing")
+
+// Deps is what the commands reach the outside world through.
+type Deps struct {
+	Version string
+	// Dir is the directory the command runs in.
+	Dir  string
+	Out  io.Writer
+	Run  run.Runner
+	HTTP *http.Client
+	Now  func() time.Time
+	// PollInterval is the wait between looks for a resource that Apple has
+	// created but does not list yet.
+	PollInterval time.Duration
+	// PlayURL is the root of Google Play's API.
+	PlayURL string
+}
+
+// Defaults are the dependencies of the real command.
+func Defaults(version, dir string, out io.Writer) Deps {
+	return Deps{
+		Version:      version,
+		Dir:          dir,
+		Out:          out,
+		Run:          run.Exec{},
+		HTTP:         &http.Client{Timeout: time.Minute},
+		Now:          time.Now,
+		PollInterval: 5 * time.Second,
+		PlayURL:      android.PlayURL,
+	}
+}
+
+// New builds the command tree.
+func New(d Deps) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "appops",
+		Short:         "Set up app releases: signing, store records, secrets and their sync to CI",
+		Version:       d.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+	}
+	root.SetOut(d.Out)
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return fmt.Errorf("%w\nRun '%s --help' for usage", err, cmd.CommandPath())
+	})
+
+	ios := &cobra.Command{Use: "ios", Short: "App Store Connect and TestFlight", Args: cobra.NoArgs}
+	ios.AddCommand(&cobra.Command{
+		Use:   "setup",
+		Short: "Set up TestFlight distribution and store what CI signs and uploads with",
+		Long: `Set up TestFlight distribution for the app in appops.toml.
+
+Registers the bundle IDs of the app and its extensions, turns on their
+capabilities, assigns the App Groups, finds or creates the team's distribution
+certificate, makes App Store provisioning profiles, the app record and the
+TestFlight group, stores the signing secrets in Infisical and has Infisical
+send them to the repository's GitHub Actions secrets.
+
+Every step looks for its resource first, so running again changes nothing
+that is already in place. Creating an app record or assigning an App Group
+needs your Apple Account, and prompts for its password and two-factor code.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return d.run(cmd.Context(), false, "", "ios")
+		},
+	})
+
+	var serviceAccount string
+	androidSetup := &cobra.Command{
+		Use:   "setup",
+		Short: "Set up Google Play releases and store what CI signs and uploads with",
+		Long: `Set up Google Play releases for the app in appops.toml.
+
+Generates an upload keystore unless the app already stores one, checks that
+the team's Play service account can release the app, stores the secrets in
+Infisical and has Infisical send them to the repository's GitHub Actions
+secrets.
+
+Google Play has no API that creates an app: create it in Play Console and
+upload its first bundle there.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return d.run(cmd.Context(), false, serviceAccount, "android")
+		},
+	}
+	androidSetup.Flags().StringVar(&serviceAccount, "service-account", "", "JSON key of the team's Play service account, to store for every app")
+	androidCmd := &cobra.Command{Use: "android", Short: "Google Play", Args: cobra.NoArgs}
+	androidCmd.AddCommand(androidSetup)
+
+	root.AddCommand(
+		newInit(d),
+		&cobra.Command{
+			Use:   "doctor",
+			Short: "Check the tools, logins and settings a setup needs",
+			Args:  cobra.NoArgs,
+			RunE:  func(cmd *cobra.Command, _ []string) error { return d.doctor(cmd.Context()) },
+		},
+		&cobra.Command{
+			Use:   "check",
+			Short: "Report what is in place and what a setup would create, and change nothing",
+			Long: `Report what is in place for every platform in appops.toml and what a setup
+would create. It changes nothing and prints resource names and IDs, never a
+secret value. It exits 1 when something is missing.`,
+			Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error { return d.run(cmd.Context(), true, "") },
+		},
+		ios,
+		androidCmd,
+	)
+	return root
+}
+
+// run sets up the named platforms, or checks every platform the project has.
+func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platforms ...string) error {
+	project, err := config.Load(d.Dir)
+	if err != nil {
+		return err
+	}
+	if len(platforms) == 0 {
+		if project.IOS != nil {
+			platforms = append(platforms, "ios")
+		}
+		if project.Android != nil {
+			platforms = append(platforms, "android")
+		}
+		if len(platforms) == 0 {
+			return fmt.Errorf("%s has no [ios] or [android]", config.FileName)
+		}
+	}
+	rep := report.New(d.Out)
+	env := &setup.Env{
+		Config:             project,
+		Run:                d.Run,
+		Infisical:          &infisical.Client{Run: d.Run, Dir: project.Dir, HTTP: d.HTTP},
+		Report:             rep,
+		Check:              check,
+		Now:                d.Now,
+		PollInterval:       d.PollInterval,
+		ServiceAccountFile: serviceAccount,
+		PlayURL:            d.PlayURL,
+	}
+	for _, platform := range platforms {
+		switch {
+		case platform == "ios" && project.IOS == nil, platform == "android" && project.Android == nil:
+			return fmt.Errorf("%s has no [%s]", config.FileName, platform)
+		case platform == "ios":
+			err = env.IOS(ctx)
+		default:
+			err = env.Android(ctx)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := env.Store(ctx); err != nil {
+		return err
+	}
+	if err := env.Sync(ctx); err != nil {
+		return err
+	}
+	if missing := rep.MissingCount(); missing > 0 && check {
+		fmt.Fprintf(d.Out, "==> %d missing; nothing was changed\n", missing)
+		return ErrMissing
+	}
+	return summary(d.Out, rep)
+}
+
+func summary(out io.Writer, rep *report.Report) error {
+	if missing := rep.MissingCount(); missing > 0 {
+		fmt.Fprintf(out, "==> %d missing\n", missing)
+		return ErrMissing
+	}
+	fmt.Fprintln(out, "==> Everything is in place")
+	return nil
+}
