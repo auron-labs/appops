@@ -478,7 +478,7 @@ func (e *Env) testFlight(ctx context.Context, apple *asc.Client, appID string) e
 		r.Did("created the %s group", cfg.TestFlightGroup)
 	}
 
-	for _, email := range cfg.Testers {
+	for _, email := range e.Config.Team.Testers {
 		if e.Check {
 			is, err := apple.IsTester(ctx, appID, email)
 			if err != nil {

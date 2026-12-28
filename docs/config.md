@@ -26,7 +26,6 @@ bundle_id = "com.example.app"
 name = "Example"
 entitlements = "ios/App.entitlements"
 app_groups = ["group.com.example.app"]
-testers = ["you@example.com"]
 
 [[ios.extension]]
 bundle_id = "com.example.app.share"
@@ -67,8 +66,7 @@ Leave the section out for an app that does not ship on iOS.
 | `entitlements` | none | The app's entitlements plist. appops turns on the capabilities its keys ask for |
 | `capabilities` | none | Capability types to turn on, such as `PUSH_NOTIFICATIONS` or `ICLOUD`, for a target with no entitlements file. Use the names `asc bundle-ids capabilities add` takes |
 | `app_groups` | none | App Groups shared by the app and every extension. Each is registered, assigned to every target and checked in every profile |
-| `testflight_group` | `Internal` | The internal TestFlight group, which gets every build |
-| `testers` | none | Emails to add to that group. An internal group takes only App Store Connect users with access to the app |
+| `testflight_group` | `Internal` | The internal TestFlight group, which gets every build. Its testers are `team.testers` |
 | `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
 
 A target can use `entitlements`, `capabilities` or both.
@@ -105,6 +103,7 @@ What every app of one Apple team and Play account shares.
 ```toml
 [team]
 apple_id = "you@example.com"
+testers = ["you@example.com"]
 
 [team.infisical]
 project_id = "<the team project's ID>"
@@ -113,6 +112,7 @@ project_id = "<the team project's ID>"
 | Setting | Default | |
 | --- | --- | --- |
 | `team.apple_id` | none | The Apple Account that signs in when a run creates an app record or assigns an App Group |
+| `team.testers` | none | Emails to add to each app's TestFlight group. An internal group takes only App Store Connect users with access to the app |
 | `team.infisical.project_id` | required | The Infisical project that holds the team's API key, distribution certificate and Play service account |
 | `team.infisical.env` | `prod` | |
 | `team.infisical.path` | `/` | |

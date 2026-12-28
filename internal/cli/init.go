@@ -39,7 +39,6 @@ name = {{quote .Name}}
 # entitlements = "ios/App.entitlements"
 # capabilities = ["PUSH_NOTIFICATIONS"]
 # app_groups = [{{quote (print "group." .IOS)}}]
-# testers = ["you@example.com"]
 
 # [[ios.extension]]
 # bundle_id = {{quote (print .IOS ".share")}}

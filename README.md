@@ -43,6 +43,7 @@ Tell appops where the team's project is, once per machine, in
 ```toml
 [team]
 apple_id = "you@example.com"
+testers = ["you@example.com"]
 
 [team.infisical]
 project_id = "<the team project's ID>"

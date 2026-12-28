@@ -37,6 +37,8 @@ type Team struct {
 	// AppleID is the Apple Account that signs in for the steps the API key
 	// cannot do.
 	AppleID string `toml:"apple_id"`
+	// Testers are the people added to every app's TestFlight group.
+	Testers []string `toml:"testers"`
 	// Infisical is where the team's API key, distribution certificate and
 	// Play service account live.
 	Infisical infisical.Location `toml:"infisical"`
@@ -76,7 +78,6 @@ type IOS struct {
 	// AppGroups are shared by the app and every extension.
 	AppGroups       []string `toml:"app_groups"`
 	TestFlightGroup string   `toml:"testflight_group"`
-	Testers         []string `toml:"testers"`
 	Extensions      []Target `toml:"extension"`
 }
 
@@ -193,12 +194,16 @@ func decode(path string, into any) error {
 func resolveTeam(project, user Team) Team {
 	t := Team{
 		AppleID: firstSet(os.Getenv("APPLE_ID"), project.AppleID, user.AppleID),
+		Testers: project.Testers,
 		Infisical: infisical.Location{
 			Profile:   firstSet(project.Infisical.Profile, user.Infisical.Profile),
 			ProjectID: firstSet(project.Infisical.ProjectID, user.Infisical.ProjectID, os.Getenv("ASC_KEY_INFISICAL_PROJECT_ID")),
 			Env:       firstSet(project.Infisical.Env, user.Infisical.Env, os.Getenv("ASC_KEY_INFISICAL_ENV"), "prod"),
 			Path:      firstSet(project.Infisical.Path, user.Infisical.Path, os.Getenv("ASC_KEY_INFISICAL_PATH"), "/"),
 		},
+	}
+	if len(t.Testers) == 0 {
+		t.Testers = user.Testers
 	}
 	return t
 }

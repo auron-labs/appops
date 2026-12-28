@@ -31,7 +31,6 @@ bundle_id = "com.auronlabs.omnom"
 name = "Omnom Recipes"
 entitlements = "App.entitlements"
 app_groups = ["group.com.auronlabs.omnom"]
-testers = ["dev@example.com"]
 
 [[ios.extension]]
 bundle_id = "com.auronlabs.omnom.share"
@@ -59,6 +58,18 @@ func project(t *testing.T, config string) string {
 	return dir
 }
 
+// userSettings writes the user's own settings file.
+func userSettings(t *testing.T, content string) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "appops", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // appops runs the command line in dir against the world.
 func appops(w *world, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
@@ -81,6 +92,7 @@ func appops(w *world, dir string, args ...string) (string, error) {
 func TestIOSSetupCreatesEverythingOnceAndStoresIt(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, omnom)
+	userSettings(t, "[team]\ntesters = [\"dev@example.com\"]\n")
 
 	out, err := appops(w, dir, "ios", "setup")
 	if err != nil {
@@ -324,13 +336,7 @@ func TestInitReadsTheAppFromMyGo(t *testing.T) {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
 	// The team's project comes from the user's own settings.
-	settings := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "appops", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settings, []byte("[team.infisical]\nproject_id = \"team-project\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	userSettings(t, "[team.infisical]\nproject_id = \"team-project\"\n")
 	written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
 	for _, want := range []string{`bundle_id = "com.auronlabs.omnom"`, `name = "Omnom"`, `package = "com.auronlabs.omnom.android"`} {
 		if !strings.Contains(string(written), want) {
