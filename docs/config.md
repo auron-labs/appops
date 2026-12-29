@@ -126,6 +126,37 @@ Leave the section out for an app that does not ship on Android.
 | Setting | Default | |
 | --- | --- | --- |
 | `package` | required | The app's package name in Google Play |
+| `listing` | none | The directory with the store listing. `appops check` compares it with Google Play and `appops android listing` publishes it. Without it, appops leaves the listing alone |
+
+#### Store listing
+
+The directory has one directory for each language, named as Google Play names
+the language, in the layout of fastlane's Android metadata:
+
+```text
+en-US/
+  title.txt
+  short_description.txt
+  full_description.txt
+  video.txt
+  images/
+    icon.png
+    featureGraphic.png
+    tvBanner.png
+    phoneScreenshots/
+    sevenInchScreenshots/
+    tenInchScreenshots/
+    tvScreenshots/
+    wearScreenshots/
+```
+
+- A language with text needs the title and both descriptions. `video.txt` is a
+  YouTube address; without it, the listing has no video.
+- Screenshots are published in the order of their file names, and replace the
+  ones of that type in Google Play. Renaming files to change only the order is
+  not seen as a difference: change an image too, or reorder them in Play Console.
+- A language or an image type without files stays as it is in Google Play.
+- Other files, such as `changelogs`, are not used.
 
 ### `[team]`
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +61,31 @@ type world struct {
 	// Google Play.
 	play       *httptest.Server
 	playStatus int
+	listings   map[string]*storeListing // language -> what the store shows
+	edit       map[string]*storeListing // the open edit, nil without one
+	commits    int
+	// manualReview makes Play refuse a commit that would send changes for
+	// review.
+	manualReview bool
+
+	opened []string // pages opened in the browser
+}
+
+type storeListing struct {
+	text   map[string]string
+	images map[string][]string // image type -> SHA-256 of each image
+}
+
+func cloneListings(from map[string]*storeListing) map[string]*storeListing {
+	to := map[string]*storeListing{}
+	for locale, l := range from {
+		images := map[string][]string{}
+		for kind, hashes := range l.images {
+			images[kind] = slices.Clone(hashes)
+		}
+		to[locale] = &storeListing{text: maps.Clone(l.text), images: images}
+	}
+	return to
 }
 
 type certificate struct {
@@ -98,6 +125,7 @@ func newWorld(t *testing.T) *world {
 		},
 		connections: []map[string]string{{"id": "conn-1", "name": "github"}},
 		playStatus:  http.StatusOK,
+		listings:    map[string]*storeListing{},
 	}
 
 	api := http.NewServeMux()
@@ -181,6 +209,11 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		out, err = w.asc(command, flags, cmd)
 	case "infisical":
 		return w.infisical(command, flags)
+	case "gplay":
+		out, err = w.gplay(command, flags, cmd)
+	case "xdg-open", "open", "rundll32":
+		w.opened = append(w.opened, cmd.Args[len(cmd.Args)-1])
+		return nil, nil
 	case "git":
 		return []byte("git@github.com:auron-labs/omnom.git\n"), nil
 	default:
@@ -444,6 +477,83 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 	w.t.Errorf("unexpected asc command: %s %v", command, f)
 	return nil, errors.New("unknown command")
 }
+
+func (w *world) gplay(command string, f map[string]string, cmd run.Cmd) (any, error) {
+	if command == "" && f["version"] != "" {
+		return "1.1.0", nil
+	}
+	var key []byte
+	for _, entry := range cmd.Env {
+		if path, ok := strings.CutPrefix(entry, "GPLAY_SERVICE_ACCOUNT_JSON="); ok {
+			key, _ = os.ReadFile(path)
+		}
+	}
+	if !strings.Contains(string(key), "client_email") {
+		return nil, errors.New("no credentials found")
+	}
+	if command == "edits create" {
+		w.edit = cloneListings(w.listings)
+		return object{"id": "edit-1"}, nil
+	}
+	if w.edit == nil || f["edit"] != "edit-1" {
+		return nil, errors.New("this edit has expired")
+	}
+	l := w.edit[f["locale"]]
+	if strings.HasPrefix(command, "images ") && l == nil {
+		return nil, errors.New("no listing in this language")
+	}
+	switch command {
+	case "edits delete":
+		w.edit = nil
+		return nil, nil
+	case "edits commit":
+		if w.manualReview && f["changes-not-sent-for-review"] == "" {
+			return nil, errors.New("googleapi: Error 400: Changes cannot be sent for review automatically. Please set the query parameter changesNotSentForReview to true")
+		}
+		w.listings, w.edit = w.edit, nil
+		w.commits++
+		return object{"id": "edit-1"}, nil
+	case "listings list":
+		var found []object
+		for locale, l := range w.edit {
+			entry := object{"language": locale}
+			for name, value := range l.text {
+				entry[name] = value
+			}
+			found = append(found, entry)
+		}
+		return object{"listings": found}, nil
+	case "listings update":
+		if l == nil {
+			l = &storeListing{images: map[string][]string{}}
+			w.edit[f["locale"]] = l
+		}
+		l.text = map[string]string{
+			"title": f["title"], "shortDescription": f["short-description"], "fullDescription": f["full-description"], "video": f["video"],
+		}
+		return nil, nil
+	case "images list":
+		var found []object
+		for _, hash := range l.images[f["type"]] {
+			found = append(found, object{"sha256": hash})
+		}
+		return object{"images": found}, nil
+	case "images delete-all":
+		delete(l.images, f["type"])
+		return nil, nil
+	case "images upload":
+		content, err := os.ReadFile(f["file"])
+		if err != nil {
+			return nil, err
+		}
+		l.images[f["type"]] = append(l.images[f["type"]], sha(string(content)))
+		return nil, nil
+	}
+	w.t.Errorf("unexpected gplay command: %s %v", command, f)
+	return nil, errors.New("unknown command")
+}
+
+func sha(content string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(content))) }
 
 // invalidate does what Apple does to a bundle ID's profiles when its
 // capabilities or App Groups change.

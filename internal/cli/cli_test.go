@@ -403,6 +403,146 @@ func TestAndroidSetupStoresAKeystoreAndTheServiceAccount(t *testing.T) {
 	}
 }
 
+func TestAndroidSetupGuidesThroughANewPlayApp(t *testing.T) {
+	w := newWorld(t)
+	w.playStatus = http.StatusNotFound
+	dir := project(t, omnom+"\n[android]\npackage = \"com.auronlabs.omnom\"\n")
+
+	out, err := appops(w, dir, "android", "setup", "--service-account", w.serviceAccount(t.TempDir()))
+	if !errors.Is(err, cli.ErrMissing) {
+		t.Fatalf("android setup without an app in Play Console: %v\n%s", err, out)
+	}
+	for _, want := range []string{`"Omnom Recipes"`, "release@example.iam.gserviceaccount.com", "sign it with the upload keystore at /testflight in prod"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the steps do not name %s:\n%s", want, out)
+		}
+	}
+	if len(w.opened) != 1 || !strings.HasPrefix(w.opened[0], "https://play.google.com/console/") {
+		t.Errorf("want Play Console opened once, got %v", w.opened)
+	}
+	// The first bundle is signed with the keystore, so it must be there already.
+	if w.folders["app-project|prod|/testflight"]["ANDROID_KEYSTORE_B64"] == "" {
+		t.Error("the upload keystore was not stored")
+	}
+
+	if _, err := appops(w, dir, "check"); !errors.Is(err, cli.ErrMissing) || len(w.opened) != 1 {
+		t.Errorf("check opened the browser: %v, %v", w.opened, err)
+	}
+	w.playStatus = http.StatusOK
+	if out, err := appops(w, dir, "android", "setup"); err != nil || len(w.opened) != 1 {
+		t.Errorf("android setup once the app exists: %v, opened %v\n%s", err, w.opened, out)
+	}
+}
+
+// listingProject is an Android app that is set up and has a store listing.
+func listingProject(t *testing.T, w *world) string {
+	t.Helper()
+	dir := project(t, "[team.infisical]\nproject_id = \"team-project\"\n\n[android]\npackage = \"com.auronlabs.omnom\"\nlisting = \"store\"\n")
+	writeFiles(t, filepath.Join(dir, "store"), map[string]string{
+		"en-US/title.txt":                       "Omnom\n",
+		"en-US/short_description.txt":           "Recipes",
+		"en-US/full_description.txt":            "--All your recipes--\r\nin one place\n",
+		"en-US/changelogs/default.txt":          "Fixes",
+		"en-US/images/icon.png":                 "icon",
+		"en-US/images/phoneScreenshots/1.png":   "first",
+		"en-US/images/phoneScreenshots/2.png":   "second",
+		"en-US/images/phoneScreenshots/.hidden": "",
+	})
+	if out, err := appops(w, dir, "android", "setup", "--service-account", w.serviceAccount(t.TempDir())); err != nil {
+		t.Fatalf("android setup: %v\n%s", err, out)
+	}
+	return dir
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAndroidListingPublishesWhatDiffers(t *testing.T) {
+	w := newWorld(t)
+	dir := listingProject(t, w)
+	w.listings["en-US"] = &storeListing{
+		text:   map[string]string{"title": "Old"},
+		images: map[string][]string{"phoneScreenshots": {sha("first"), sha("stale")}, "featureGraphic": {sha("graphic")}},
+	}
+	w.listings["fr-FR"] = &storeListing{text: map[string]string{"title": "Miam"}}
+
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "missing text, icon, phoneScreenshots in en-US") {
+		t.Errorf("check does not report the differences: %v\n%s", err, out)
+	}
+	if w.commits != 0 || w.edit != nil || w.listings["en-US"].text["title"] != "Old" {
+		t.Errorf("check changed the listing or left an edit open: %d commits", w.commits)
+	}
+
+	if out, err := appops(w, dir, "android", "listing"); err != nil {
+		t.Fatalf("android listing: %v\n%s", err, out)
+	}
+	en := w.listings["en-US"]
+	if en.text["title"] != "Omnom" || en.text["fullDescription"] != "--All your recipes--\nin one place" {
+		t.Errorf("the store shows %q", en.text)
+	}
+	if !slices.Equal(en.images["phoneScreenshots"], []string{sha("first"), sha("second")}) || len(en.images["icon"]) != 1 {
+		t.Errorf("the stale screenshot was not replaced: %v", en.images)
+	}
+	if len(en.images["featureGraphic"]) != 1 || w.listings["fr-FR"] == nil {
+		t.Error("an image type or a language without files was removed")
+	}
+
+	if out, err := appops(w, dir, "android", "listing"); err != nil || w.commits != 1 || w.edit != nil {
+		t.Errorf("a second run published again or left an edit open: %d commits, %v\n%s", w.commits, err, out)
+	}
+	if out, err := appops(w, dir, "check"); err != nil {
+		t.Errorf("check after publishing: %v\n%s", err, out)
+	}
+
+	// A new language, on an app whose changes the user sends for review.
+	w.manualReview = true
+	writeFiles(t, filepath.Join(dir, "store", "de-DE"), map[string]string{
+		"title.txt": "Omnom", "short_description.txt": "Rezepte", "full_description.txt": "Alle Rezepte", "images/icon.png": "icon",
+	})
+	out, err = appops(w, dir, "android", "listing")
+	if err != nil || !strings.Contains(out, "send them for review") {
+		t.Errorf("listing on an app with manual review: %v\n%s", err, out)
+	}
+	if de := w.listings["de-DE"]; de == nil || len(de.images["icon"]) != 1 {
+		t.Errorf("the new language was not published: %v", de)
+	}
+}
+
+func TestAndroidListingRefusesFilesThatWouldDamageTheListing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"text that would be emptied": {map[string]string{"de-DE/title.txt": "Omnom"}, "has no short_description.txt or full_description.txt"},
+		"misspelled image directory": {map[string]string{"en-US/images/phoneScreenshot/1.png": "x"}, "phoneScreenshot is not an image Google Play takes"},
+		"images without a listing":   {map[string]string{"de-DE/images/icon.png": "x"}, "no de-DE listing to add images to"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dir := listingProject(t, w)
+			writeFiles(t, filepath.Join(dir, "store"), tc.files)
+			_, err := appops(w, dir, "android", "listing")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want an error with %q, got %v", tc.want, err)
+			}
+			if w.commits != 0 || w.edit != nil {
+				t.Errorf("something was published or an edit left open: %d commits", w.commits)
+			}
+		})
+	}
+}
+
 func TestInitReadsTheAppFromMyGo(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, "")

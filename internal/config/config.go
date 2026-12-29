@@ -129,6 +129,9 @@ func (p *Project) Targets() []Signed {
 // Android is an app on Google Play.
 type Android struct {
 	Package string `toml:"package"`
+	// Listing is a directory with the store listing's text and images, in the
+	// layout of fastlane's Android metadata. Empty leaves the listing alone.
+	Listing string `toml:"listing"`
 }
 
 // user is the file of settings that apply to every project on this machine.

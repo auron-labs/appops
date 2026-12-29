@@ -3,11 +3,13 @@ package setup
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/auron-labs/appops/internal/android"
+	"github.com/auron-labs/appops/internal/run"
 )
 
 // Android sets up Google Play releases for the app: its upload keystore and
@@ -73,20 +75,19 @@ func (e *Env) Android(ctx context.Context) error {
 			r.Didf("stored the service account in the team's Infisical project")
 		}
 	}
-	key, err := base64.StdEncoding.DecodeString(account)
+	email, key, err := e.playKey(ctx)
 	switch {
-	case account == "":
-		r.Missingf("the team's Play service account: run 'appops android setup --service-account <its JSON key>' once")
 	case err != nil:
-		return fmt.Errorf("PLAY_SERVICE_ACCOUNT_B64 at %s of the team's Infisical project is not base64", e.Config.Team.Infisical)
+		return err
+	case key == nil:
+		r.Missingf("%v", errNoServiceAccount)
 	default:
-		email, err := android.ServiceAccountEmail(key)
-		if err != nil {
-			return fmt.Errorf("PLAY_SERVICE_ACCOUNT_B64 at %s of the team's Infisical project is %w", e.Config.Team.Infisical, err)
-		}
 		r.Foundf("service account %s", email)
 		if err := android.CheckAccess(ctx, e.PlayURL, key, cfg.Package); err != nil {
 			r.Missingf("%s in Play Console: %v", cfg.Package, err)
+			if errors.Is(err, android.ErrNoApp) && !e.Check {
+				e.guideNewApp(ctx, email)
+			}
 		} else {
 			r.Foundf("%s in Play Console", cfg.Package)
 		}
@@ -94,4 +95,47 @@ func (e *Env) Android(ctx context.Context) error {
 	}
 	e.want(want)
 	return nil
+}
+
+var errNoServiceAccount = errors.New("the team's Play service account: run 'appops android setup --service-account <its JSON key>' once")
+
+// playKey returns the team's Play service account and its JSON key, or a nil
+// key when the team has none.
+func (e *Env) playKey(ctx context.Context) (email string, key []byte, err error) {
+	team, err := e.teamSecrets(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	account := strings.Join(strings.Fields(team["PLAY_SERVICE_ACCOUNT_B64"]), "")
+	if account == "" {
+		return "", nil, nil
+	}
+	key, err = base64.StdEncoding.DecodeString(account)
+	if err != nil {
+		return "", nil, fmt.Errorf("PLAY_SERVICE_ACCOUNT_B64 at %s of the team's Infisical project is not base64", e.Config.Team.Infisical)
+	}
+	email, err = android.ServiceAccountEmail(key)
+	if err != nil {
+		return "", nil, fmt.Errorf("PLAY_SERVICE_ACCOUNT_B64 at %s of the team's Infisical project is %w", e.Config.Team.Infisical, err)
+	}
+	return email, key, nil
+}
+
+const playConsole = "https://play.google.com/console/developers"
+
+// guideNewApp opens Play Console and lists what the user has to do there
+// before the service account can see the app.
+func (e *Env) guideNewApp(ctx context.Context, email string) {
+	r := e.Report
+	pkg := e.Config.Android.Package
+	named := ""
+	if e.Config.IOS != nil {
+		named = fmt.Sprintf(" named %q", e.Config.IOS.Name)
+	}
+	r.Notef("1. In Play Console, create an app%s: %s", named, playConsole)
+	r.Notef("2. Under Users and permissions, invite %s and let it release %s and manage its store presence", email, pkg)
+	r.Notef("3. Upload the app's first bundle to internal testing by hand. Build it as %s and sign it with the upload keystore at %s", pkg, e.Config.Infisical.Location())
+	r.Notef("4. Run 'appops android setup' again")
+	// Without a browser the address above still does.
+	_ = run.OpenURL(ctx, e.Run, playConsole)
 }

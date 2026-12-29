@@ -15,6 +15,10 @@ import (
 // PlayURL is the root of Google Play's Android Publisher API.
 const PlayURL = "https://androidpublisher.googleapis.com"
 
+// ErrNoApp is returned for a package that Google Play does not know, which it
+// does not until the app's first bundle is uploaded.
+var ErrNoApp = errors.New("Play Console has no app with this package: create it there, then upload its first bundle by hand")
+
 // ServiceAccountEmail validates a service account's JSON key and returns the
 // account it belongs to.
 func ServiceAccountEmail(key []byte) (string, error) {
@@ -54,7 +58,7 @@ func CheckAccess(ctx context.Context, playURL string, key []byte, pkg string) er
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return errors.New("Play Console has no app with this package: create it there, then upload its first bundle by hand")
+		return ErrNoApp
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
 		return fmt.Errorf("%s may not release it: invite that account under Users and permissions in Play Console", email)
 	case resp.StatusCode/100 != 2:

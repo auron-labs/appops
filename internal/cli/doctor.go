@@ -15,24 +15,31 @@ import (
 func (d Deps) doctor(ctx context.Context) error {
 	rep := report.New(d.Out)
 
-	rep.Section("Tools")
-	for _, tool := range [][2]string{
+	project, configErr := config.Load(d.Dir)
+	tools := [][2]string{
 		{"asc", "https://github.com/rorkai/App-Store-Connect-CLI"},
 		{"infisical", "https://infisical.com/docs/cli/overview"},
-	} {
+	}
+	if configErr == nil && project.Android != nil && project.Android.Listing != "" {
+		tools = append(tools, [2]string{"gplay", "https://github.com/tamtom/play-console-cli"})
+	}
+	rep.Section("Tools")
+	for _, tool := range tools {
 		out, err := d.Run.Run(ctx, run.Cmd{Name: tool[0], Args: []string{"--version"}, Dir: d.Dir})
 		if err != nil {
 			rep.Missingf("%s: install it from %s", tool[0], tool[1])
 			continue
 		}
 		version, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+		if !strings.Contains(version, tool[0]) {
+			version = tool[0] + " " + version
+		}
 		rep.Foundf("%s", version)
 	}
 
 	rep.Section("Project")
-	project, err := config.Load(d.Dir)
-	if err != nil {
-		rep.Missingf("%v", err)
+	if configErr != nil {
+		rep.Missingf("%v", configErr)
 		return summary(d.Out, rep)
 	}
 	rep.Foundf("%s", config.FileName)
