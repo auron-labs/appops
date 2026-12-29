@@ -50,6 +50,8 @@ name = {{quote .Name}}
 
 [android]
 package = {{quote .Android}}
+# The store listing's text and screenshots, for 'appops android listing'.
+# listing = "fastlane/metadata/android"
 `))
 
 func newInit(d Deps) *cobra.Command {

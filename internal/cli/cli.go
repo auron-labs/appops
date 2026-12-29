@@ -102,8 +102,8 @@ the team's Play service account can release the app, stores the secrets in
 Infisical and has Infisical send them to the repository's GitHub Actions
 secrets.
 
-Google Play has no API that creates an app: create it in Play Console and
-upload its first bundle there.`,
+Google Play has no API that creates an app. When Play Console does not have it
+yet, this opens Play Console and lists what to do there. Run it again after.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return d.run(cmd.Context(), false, serviceAccount, "android")
@@ -111,7 +111,19 @@ upload its first bundle there.`,
 	}
 	androidSetup.Flags().StringVar(&serviceAccount, "service-account", "", "JSON key of the team's Play service account, to store for every app")
 	androidCmd := &cobra.Command{Use: "android", Short: "Google Play", Args: cobra.NoArgs}
-	androidCmd.AddCommand(androidSetup)
+	androidCmd.AddCommand(androidSetup, &cobra.Command{
+		Use:   "listing",
+		Short: "Publish the store listing's text and images from the project's files",
+		Long: `Publish the app's Google Play store listing from the directory that listing
+under [android] in appops.toml names.
+
+Updates the text and the images that differ and sends them to Google Play as
+one change, which goes live once Google has reviewed it. 'appops check' reports
+the differences first. A language or an image type without files in the
+directory stays as it is in Play Console.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return d.listing(cmd.Context()) },
+	})
 
 	root.AddCommand(
 		newInit(d),
@@ -153,18 +165,9 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 			return fmt.Errorf("%s has no [ios] or [android]", config.FileName)
 		}
 	}
-	rep := report.New(d.Out)
-	env := &setup.Env{
-		Config:             project,
-		Run:                d.Run,
-		Infisical:          &infisical.Client{Run: d.Run, Dir: project.Dir, HTTP: d.HTTP},
-		Report:             rep,
-		Check:              check,
-		Now:                d.Now,
-		PollInterval:       d.PollInterval,
-		ServiceAccountFile: serviceAccount,
-		PlayURL:            d.PlayURL,
-	}
+	env := d.env(project)
+	env.Check, env.ServiceAccountFile = check, serviceAccount
+	rep := env.Report
 	for _, platform := range platforms {
 		switch {
 		case platform == "ios" && project.IOS == nil, platform == "android" && project.Android == nil:
@@ -173,6 +176,9 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 			err = env.IOS(ctx)
 		default:
 			err = env.Android(ctx)
+			if err == nil && check && project.Android.Listing != "" {
+				err = env.Listing(ctx)
+			}
 		}
 		if err != nil {
 			return err
@@ -189,6 +195,34 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 		return ErrMissing
 	}
 	return summary(d.Out, rep)
+}
+
+// listing publishes the store listing of the project's Android app.
+func (d Deps) listing(ctx context.Context) error {
+	project, err := config.Load(d.Dir)
+	if err != nil {
+		return err
+	}
+	if project.Android == nil || project.Android.Listing == "" {
+		return fmt.Errorf("%s names no store listing: set listing under [android] to the directory that holds it", config.FileName)
+	}
+	env := d.env(project)
+	if err := env.Listing(ctx); err != nil {
+		return err
+	}
+	return summary(d.Out, env.Report)
+}
+
+func (d Deps) env(project *config.Project) *setup.Env {
+	return &setup.Env{
+		Config:       project,
+		Run:          d.Run,
+		Infisical:    &infisical.Client{Run: d.Run, Dir: project.Dir, HTTP: d.HTTP},
+		Report:       report.New(d.Out),
+		Now:          d.Now,
+		PollInterval: d.PollInterval,
+		PlayURL:      d.PlayURL,
+	}
 }
 
 func summary(out io.Writer, rep *report.Report) error {

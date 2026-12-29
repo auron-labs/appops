@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -24,6 +25,9 @@ type Cmd struct {
 	// Interactive hands the terminal to the tool, for prompts such as a
 	// password or a two-factor code. Its output is not captured.
 	Interactive bool
+	// Detach starts the tool and leaves it running, for a browser that may
+	// stay open longer than appops.
+	Detach bool
 }
 
 // Runner runs a Cmd and returns what it wrote to stdout.
@@ -66,12 +70,22 @@ type Exec struct{}
 // Run starts the tool with the arguments as given, without a shell, and returns
 // its standard output.
 func (Exec) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if c.Detach {
+		ctx = context.WithoutCancel(ctx)
+	}
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // running the named tool is this package's job; arguments never pass through a shell
 	cmd.Dir = c.Dir
 	cmd.Env = slices.Concat(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(c.Unset, name)
 	}), c.Env)
+
+	if c.Detach {
+		if err := cmd.Start(); err != nil {
+			return nil, &Error{Name: c.Name, Args: c.Args, Err: err}
+		}
+		return nil, nil
+	}
 
 	var stdout, stderr bytes.Buffer
 	if c.Interactive {
@@ -86,4 +100,17 @@ func (Exec) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return nil, &Error{Name: c.Name, Args: c.Args, Stderr: strings.TrimSpace(stderr.String()), Err: err}
 	}
 	return stdout.Bytes(), nil
+}
+
+// OpenURL opens a page in the user's browser.
+func OpenURL(ctx context.Context, r Runner, url string) error {
+	cmd := Cmd{Name: "xdg-open", Args: []string{url}, Detach: true}
+	switch runtime.GOOS {
+	case "darwin":
+		cmd.Name = "open"
+	case "windows":
+		cmd.Name, cmd.Args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
+	}
+	_, err := r.Run(ctx, cmd)
+	return err
 }

@@ -1,8 +1,9 @@
 # appops
 
 A Go CLI that sets up app releases: Apple signing and store records through the
-`asc` CLI, an Android upload keystore and Play access check, the secrets in
-Infisical, and the Infisical sync that sends them to GitHub Actions secrets.
+`asc` CLI, an Android upload keystore, Play access check and store listing, the
+secrets in Infisical, and the Infisical sync that sends them to GitHub Actions
+secrets.
 
 Read [docs/requirements.md](docs/requirements.md) before changing behaviour: it
 holds the product rules, the contracts with `asc` and Infisical, and what is
@@ -11,10 +12,10 @@ deliberately out of scope. [docs/config.md](docs/config.md) is the reference for
 
 ## Secrets and live services
 
-- Never run `infisical` or `asc`, and never run the built `appops` in a way that
-  reaches them (`doctor`, `check`, `ios setup`, `android setup`). They act on the
-  user's real Apple team and on Infisical projects that hold production secrets.
-  The user runs those. `appops --help`, `--version` and `init` are safe.
+- Never run `infisical`, `asc` or `gplay`, and never run the built `appops` in a
+  way that reaches them (`doctor`, `check`, `ios setup`, `android setup`,
+  `android listing`). They act on the user's real Apple team and Play account,
+  and on Infisical projects that hold production secrets. The user runs those. `appops --help`, `--version` and `init` are safe.
 - Never ask for a secret value, and never write one to output, an error, a log
   or a test fixture. Output names resources and secrets; it does not show values.
 - Verify behaviour with the tests, which use a fake Apple, Infisical and Google
@@ -40,8 +41,9 @@ Conventional Commits: release-please reads them to cut releases.
 | `cmd/appops` | Entrypoint: signals, exit codes, Sentry |
 | `internal/cli` | The command tree, `init`, `doctor`, and the tests |
 | `internal/config` | `appops.toml`, the user's file, defaults and validation |
-| `internal/setup` | The steps: `ios.go`, `android.go`, and the shared secret storage and GitHub sync in `setup.go` |
+| `internal/setup` | The steps: `ios.go`, `android.go`, `listing.go`, and the shared secret storage and GitHub sync in `setup.go` |
 | `internal/asc` | One typed method per `asc` command used |
+| `internal/gplay` | One typed method per `gplay` command used |
 | `internal/infisical` | The `infisical` CLI for secrets, its REST API for syncs |
 | `internal/android` | Keystore generation and the Play access check |
 | `internal/run` | Running external tools; the seam the tests replace |

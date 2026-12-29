@@ -6,8 +6,8 @@ platform:
 - **iOS and tvOS:** bundle IDs, capabilities, App Groups, the distribution
   certificate, App Store provisioning profiles, the app record and a TestFlight
   group.
-- **Android:** an upload keystore and a check that your Play service account can
-  release the app.
+- **Android:** an upload keystore, a check that your Play service account can
+  release the app, and the store listing's text and images.
 - **Both:** the signing secrets stored in [Infisical](https://infisical.com), and
   an Infisical sync that sends them to the repository's GitHub Actions secrets.
 
@@ -15,8 +15,10 @@ Every step looks for its resource before creating it, so running a command again
 changes nothing that is already in place. The same command renews a certificate
 or profile that has expired.
 
-appops drives two other tools: [`asc`](https://github.com/rorkai/App-Store-Connect-CLI)
-for Apple, and the `infisical` CLI for secrets. It runs on macOS, Linux and
+appops drives other tools: [`asc`](https://github.com/rorkai/App-Store-Connect-CLI)
+for Apple, the `infisical` CLI for secrets, and
+[`gplay`](https://github.com/tamtom/play-console-cli) for the Google Play store
+listing. It runs on macOS, Linux and
 Windows. Building and uploading the app stays with your build tool.
 
 ## Before you start
@@ -26,6 +28,8 @@ You need:
 - `asc` and `infisical` installed, and `infisical login` done. A self-hosted
   Infisical instance and several login profiles both work: appops uses the
   instance and profile the `infisical` CLI selects for the project directory.
+- `gplay` 1.1.0 or later, only to publish a
+  [store listing](#google-play-store-listing).
 - A GitHub connection in Infisical, under Organization Settings > App
   Connections, that can reach the app's repository.
 - An Infisical project for the team, separate from any app's project. It holds
@@ -137,6 +141,28 @@ needs a `[tvos]` table in `appops.toml`:
 tvOS profiles. It does not set up an app that ships on tvOS only. See the
 [configuration reference](docs/config.md#tvos).
 
+## Google Play store listing
+
+Keep the listing's text and images in the repository, in the layout fastlane
+uses, and name the directory in `appops.toml`:
+
+```toml
+[android]
+package = "com.example.app"
+listing = "fastlane/metadata/android"
+```
+
+`appops check` then reports what differs from Google Play, and this publishes
+it:
+
+```sh
+appops android listing
+```
+
+The changes go live once Google has reviewed them. The service account needs
+permission to manage the app's store presence. See the
+[configuration reference](docs/config.md#store-listing) for the files.
+
 ## What ends up in GitHub
 
 The secrets are stored in one folder of the app's Infisical project, `/release`
@@ -177,9 +203,9 @@ missing.
   folder in Infisical yourself, as the three `ANDROID_` secrets above. appops
   never replaces a keystore that is stored, because Google Play ties the app to
   its key.
-- **A new Play app.** Google Play has no API that creates an app. Create it in
-  Play Console and upload its first bundle there; `appops check` reports the app
-  as missing until the service account can see it.
+- **A new Play app.** Google Play has no API that creates an app. When Play
+  Console does not have it, `appops android setup` opens Play Console and lists
+  what to do there. The app stays missing until its first bundle is uploaded.
 - **Capabilities that only the Apple Account can turn on.** A few, such as
   WeatherKit, are out of the API's reach. The run stops and prints the `asc`
   command that turns them on.

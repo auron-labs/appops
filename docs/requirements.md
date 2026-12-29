@@ -61,6 +61,7 @@ These hold for every command and every future feature.
 | `check` | Runs every configured platform's steps without changing anything |
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
+| `android listing` | Publishes the Play store listing's text and images from the project's files |
 
 ### iOS steps, in order
 
@@ -103,7 +104,22 @@ change to it replaces both profiles.
 2. **Service account**: read from the team's project, or stored there from
    `--service-account`.
 3. **Play access**: opening and discarding an edit shows whether the service
-   account can release the package.
+   account can release the package. When Play has no such app, a setup opens
+   Play Console and lists the steps the user has to do there.
+
+### Android store listing
+
+Separate from `android setup`, because it changes what the public sees. `check`
+includes it when `listing` is set.
+
+- The project's files are the source of truth for the languages and image types
+  they hold. Everything else in Play Console is left alone.
+- All changes go into one edit, committed at the end, so that a failure
+  publishes nothing. An edit that is not committed is discarded.
+- An image type that differs is replaced as a whole. Images are compared by
+  SHA-256 and without their order, which Google does not document.
+- Play refuses to send some apps' changes for review by itself. The commit is
+  then repeated without that, and the user is told to send them.
 
 ### Shared
 
@@ -145,6 +161,18 @@ prompts for a password and a two-factor code: creating an app record and
 anything about App Groups. Keep that list short, and sign in at most once per
 run.
 
+### `gplay`
+
+Only the store listing uses it; the Play access check calls the API directly.
+`gplay` authenticates from the key file that `GPLAY_SERVICE_ACCOUNT_JSON` names,
+with its configuration pointed at an empty temporary directory, so that no
+profile of the user's is used. `gplay sync` and `gplay images sync` only ever
+add images, and `gplay sync import-images` succeeds when an upload fails, so
+appops uses the single `edits`, `listings` and `images` commands instead.
+
+Play Console itself is never automated: no private endpoints, stored Google
+session or driven browser.
+
 ### Infisical
 
 - CLI: `export` to read a folder, `secrets folders create` and
@@ -170,7 +198,7 @@ ahead of them.
 - Renewing every app of the team in one command after a new certificate.
 - Reading project settings from other build tools and from Xcode projects.
 - macOS, apps that ship on tvOS only, and profile types other than App Store.
-- App Store and Play Store listing metadata, screenshots and review submission.
+- App Store listing metadata, screenshots and review submission.
 
 Not planned: building or signing apps, and creating a Play Console app, which
-Google offers no API for.
+Google offers no API for unless the app is private to an organization.
