@@ -292,15 +292,21 @@ func (p Profile) Usable(now time.Time) bool {
 	return p.State == "ACTIVE" && p.Expires.After(now)
 }
 
-// AppStoreProfiles lists the App Store profiles with exactly this name,
-// whatever their state.
-func (c *Client) AppStoreProfiles(ctx context.Context, name string) ([]Profile, error) {
+// The profile types that sign a build for App Store Connect.
+const (
+	IOSAppStore  = "IOS_APP_STORE"
+	TVOSAppStore = "TVOS_APP_STORE"
+)
+
+// Profiles lists the profiles of a type with exactly this name, whatever their
+// state.
+func (c *Client) Profiles(ctx context.Context, profileType, name string) ([]Profile, error) {
 	var found list[struct {
 		Name    string  `json:"name"`
 		State   string  `json:"profileState"`
 		Expires apiTime `json:"expirationDate"`
 	}]
-	if err := c.json(ctx, &found, "profiles", "list", "--name", name, "--profile-type", "IOS_APP_STORE", "--paginate"); err != nil {
+	if err := c.json(ctx, &found, "profiles", "list", "--name", name, "--profile-type", profileType, "--paginate"); err != nil {
 		return nil, err
 	}
 	var profiles []Profile
@@ -312,11 +318,11 @@ func (c *Client) AppStoreProfiles(ctx context.Context, name string) ([]Profile, 
 	return profiles, nil
 }
 
-// CreateAppStoreProfile makes an App Store profile for a bundle ID and a
-// certificate and returns its ID.
-func (c *Client) CreateAppStoreProfile(ctx context.Context, name, bundle, certificate string) (string, error) {
+// CreateProfile makes a profile for a bundle ID and a certificate and returns
+// its ID.
+func (c *Client) CreateProfile(ctx context.Context, profileType, name, bundle, certificate string) (string, error) {
 	var created one[struct{}]
-	err := c.json(ctx, &created, "profiles", "create", "--name", name, "--profile-type", "IOS_APP_STORE", "--bundle", bundle, "--certificate", certificate)
+	err := c.json(ctx, &created, "profiles", "create", "--name", name, "--profile-type", profileType, "--bundle", bundle, "--certificate", certificate)
 	return created.Data.ID, err
 }
 
@@ -380,6 +386,20 @@ func (c *Client) CreateApp(ctx context.Context, name, bundleID, sku string) erro
 	cmd.Interactive = true
 	_, err := c.Run.Run(ctx, cmd)
 	return err
+}
+
+// HasTVOS reports whether the app record has the tvOS platform, which shows as
+// a tvOS version.
+func (c *Client) HasTVOS(ctx context.Context, app string) (bool, error) {
+	var found list[struct{}]
+	err := c.json(ctx, &found, "versions", "list", "--app", app, "--platform", "TV_OS")
+	return len(found.Data) > 0, err
+}
+
+// AddTVOS gives an app record the tvOS platform by making its first tvOS
+// version.
+func (c *Client) AddTVOS(ctx context.Context, app string) error {
+	return c.do(ctx, "versions", "create", "--app", app, "--platform", "TV_OS", "--version", "1.0")
 }
 
 // HasInternalGroup reports whether the app has an internal TestFlight group

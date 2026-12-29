@@ -3,8 +3,9 @@
 appops sets up what an app needs before CI can release it, with one command per
 platform:
 
-- **iOS:** bundle IDs, capabilities, App Groups, the distribution certificate,
-  App Store provisioning profiles, the app record and a TestFlight group.
+- **iOS and tvOS:** bundle IDs, capabilities, App Groups, the distribution
+  certificate, App Store provisioning profiles, the app record and a TestFlight
+  group.
 - **Android:** an upload keystore and a check that your Play service account can
   release the app.
 - **Both:** the signing secrets stored in [Infisical](https://infisical.com), and
@@ -123,6 +124,19 @@ project (`infisical init`).
 `appops check` ends with `Everything is in place` and exits 0 when the setup is
 complete. It exits 1 while something is missing.
 
+## tvOS
+
+An app that also ships on Apple TV, under the same bundle ID and app record,
+needs a `[tvos]` table in `appops.toml`:
+
+```toml
+[tvos]
+```
+
+`appops ios setup` then adds the tvOS platform to the app record and makes the
+tvOS profiles. It does not set up an app that ships on tvOS only. See the
+[configuration reference](docs/config.md#tvos).
+
 ## What ends up in GitHub
 
 The secrets are stored in one folder of the app's Infisical project, `/release`
@@ -140,6 +154,8 @@ secret changes, and never deletes a secret that only GitHub holds.
 | `IOS_DISTRIBUTION_P12_B64`, `IOS_DISTRIBUTION_P12_PASSWORD` | The distribution certificate with its private key, base64, and its password |
 | `IOS_PROVISIONING_PROFILE_B64` | The app's App Store provisioning profile, base64 |
 | `IOS_<NAME>_PROVISIONING_PROFILE_B64` | Each extension's profile. `<NAME>` is the last part of its bundle ID in capitals |
+| `TVOS_PROVISIONING_PROFILE_B64` | The app's tvOS App Store provisioning profile, base64 |
+| `TVOS_<NAME>_PROVISIONING_PROFILE_B64` | Each tvOS extension's profile |
 | `ANDROID_KEYSTORE_B64` | The upload keystore (JKS), base64 |
 | `ANDROID_KEYSTORE_PASSWORD` | The password of the keystore and of the key in it |
 | `ANDROID_KEY_ALIAS` | The alias of the upload key |

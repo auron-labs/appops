@@ -59,7 +59,7 @@ These hold for every command and every future feature.
 | `init` | Writes `appops.toml`, from `mygo.json` or `--id` and `--name` |
 | `doctor` | Checks the tools, the Infisical login and instance, the app's project, the GitHub connection and the team's project |
 | `check` | Runs every configured platform's steps without changing anything |
-| `ios setup` | Bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
+| `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
 
 ### iOS steps, in order
@@ -77,15 +77,24 @@ its bundle ID had when the profile was made.
 4. **Distribution certificate**: the team's copy, then the app's own copy,
    accepted only while the account lists it and it has not expired; otherwise a
    new one. The copy in use is written back to the team's project.
-5. **App Store profiles**, one per target, named `<bundle ID> <certificate ID>`
-   and cut to Apple's 64 characters. A profile is replaced when it is expired,
+5. **App Store profiles**, one per target, named `<bundle ID> <certificate ID>`,
+   or `<bundle ID> tvOS <certificate ID>` for tvOS, and cut to Apple's 64
+   characters. A profile is replaced when it is expired,
    inactive, or its bundle ID changed in steps 2 or 3. Each is downloaded and
    must grant every configured App Group; one that does not is deleted and the
    run stops with the portal page to fix it on.
 6. **App record**, by bundle ID. Created through the web session, then polled
    for, because the API lists a new record late. The App Store name must be
    unique and is never suffixed automatically.
+   For tvOS, the record is given that platform by creating its first tvOS
+   version, which the API key can do.
 7. **TestFlight**: an internal group that gets every build, and its testers.
+
+tvOS is the same app as iOS: `[tvos]` shares the bundle ID and app record of
+`[ios]`, the distribution certificate and the steps above. A target is one
+bundle on one platform, so the app's bundle ID has two, each with its own
+entitlements and profile. The bundle ID gets the capabilities of both, and a
+change to it replaces both profiles.
 
 ### Android steps
 
@@ -160,8 +169,7 @@ ahead of them.
 - Reporting what happened to an uploaded build (processing, failed, available).
 - Renewing every app of the team in one command after a new certificate.
 - Reading project settings from other build tools and from Xcode projects.
-- Platforms other than iOS for Apple (tvOS, macOS), and profile types other than
-  App Store.
+- macOS, apps that ship on tvOS only, and profile types other than App Store.
 - App Store and Play Store listing metadata, screenshots and review submission.
 
 Not planned: building or signing apps, and creating a Play Console app, which

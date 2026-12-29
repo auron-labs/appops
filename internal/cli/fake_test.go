@@ -38,6 +38,7 @@ type world struct {
 	certificates []*certificate
 	profiles     []*profile
 	apps         map[string]string   // bundle identifier -> app ID
+	tvos         map[string]bool     // app IDs with the tvOS platform
 	appLookups   int                 // lookups left before a new app record is listed
 	betaGroups   map[string][]string // app ID -> group names
 	testers      map[string][]string // app ID -> emails
@@ -67,8 +68,8 @@ type certificate struct {
 }
 
 type profile struct {
-	id, name, bundle, state string
-	groups                  []string
+	id, kind, name, bundle, state string
+	groups                        []string
 }
 
 const (
@@ -84,6 +85,7 @@ func newWorld(t *testing.T) *world {
 		appGroups:    map[string]string{},
 		assigned:     map[string][]string{},
 		apps:         map[string]string{},
+		tvos:         map[string]bool{},
 		betaGroups:   map[string][]string{},
 		testers:      map[string][]string{},
 		folders: map[string]map[string]string{
@@ -343,7 +345,7 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 	case "profiles list":
 		var found []object
 		for _, p := range w.profiles {
-			if strings.HasPrefix(p.name, f["name"]) {
+			if p.kind == f["profile-type"] && strings.HasPrefix(p.name, f["name"]) {
 				found = append(found, resource(p.id, object{
 					"name": p.name, "profileState": p.state, "expirationDate": "2099-01-01T00:00:00.000+00:00",
 				}))
@@ -356,6 +358,7 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 		}
 		p := &profile{
 			id:     fmt.Sprintf("PROFILE%d", len(w.changes)+1),
+			kind:   f["profile-type"],
 			name:   f["name"],
 			bundle: f["bundle"],
 			state:  "ACTIVE",
@@ -400,6 +403,19 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 		change("app %s as %s", f["bundle-id"], f["name"])
 		return nil, nil
 
+	case "versions list":
+		if f["platform"] == "TV_OS" && w.tvos[f["app"]] {
+			return data(resource("tv-version", object{"platform": "TV_OS"})), nil
+		}
+		return data(), nil
+	case "versions create":
+		if f["platform"] != "TV_OS" || f["version"] == "" || w.tvos[f["app"]] {
+			return nil, errors.New("you cannot create a new version of the app in the current state")
+		}
+		w.tvos[f["app"]] = true
+		change("tvOS on %s", f["app"])
+		return nil, nil
+
 	case "testflight groups list":
 		var found []object
 		for _, name := range w.betaGroups[f["app"]] {
@@ -422,7 +438,7 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 		}
 		return nil, nil
 	}
-	if f["version"] != "" {
+	if command == "" && f["version"] != "" {
 		return "asc 7.23.0", nil
 	}
 	w.t.Errorf("unexpected asc command: %s %v", command, f)

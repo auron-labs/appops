@@ -29,6 +29,7 @@ type Project struct {
 	Infisical Secrets  `toml:"infisical"`
 	GitHub    GitHub   `toml:"github"`
 	IOS       *IOS     `toml:"ios"`
+	TVOS      *TVOS    `toml:"tvos"`
 	Android   *Android `toml:"android"`
 }
 
@@ -81,6 +82,15 @@ type IOS struct {
 	Extensions      []Target `toml:"extension"`
 }
 
+// TVOS is the tvOS build of the app in [ios], which shares its bundle ID and
+// app record. Its other settings are those of a Target.
+type TVOS struct {
+	Entitlements string   `toml:"entitlements"`
+	Capabilities []string `toml:"capabilities"`
+	Secret       string   `toml:"secret"`
+	Extensions   []Target `toml:"extension"`
+}
+
 // Target is one signed bundle: the app or one of its extensions.
 type Target struct {
 	BundleID string `toml:"bundle_id"`
@@ -93,9 +103,27 @@ type Target struct {
 	Secret string `toml:"secret"`
 }
 
-// Targets lists the app first, then its extensions.
-func (i *IOS) Targets() []Target {
-	return append([]Target{i.Target}, i.Extensions...)
+// Signed is a target as one platform signs it, with a profile of its own.
+type Signed struct {
+	Target
+	TVOS bool
+}
+
+// Targets lists the iOS app and its extensions, then the tvOS ones. It needs
+// [ios].
+func (p *Project) Targets() []Signed {
+	targets := []Signed{{Target: p.IOS.Target}}
+	for _, ext := range p.IOS.Extensions {
+		targets = append(targets, Signed{Target: ext})
+	}
+	if tv := p.TVOS; tv != nil {
+		app := Target{BundleID: p.IOS.BundleID, Entitlements: tv.Entitlements, Capabilities: tv.Capabilities, Secret: tv.Secret}
+		targets = append(targets, Signed{Target: app, TVOS: true})
+		for _, ext := range tv.Extensions {
+			targets = append(targets, Signed{Target: ext, TVOS: true})
+		}
+	}
+	return targets
 }
 
 // Android is an app on Google Play.
@@ -155,7 +183,14 @@ func Load(dir string) (*Project, error) {
 		p.IOS.Secret = orDefault(p.IOS.Secret, "IOS_PROVISIONING_PROFILE_B64")
 		for i := range p.IOS.Extensions {
 			ext := &p.IOS.Extensions[i]
-			ext.Secret = orDefault(ext.Secret, extensionSecret(ext.BundleID))
+			ext.Secret = orDefault(ext.Secret, extensionSecret("IOS", ext.BundleID))
+		}
+	}
+	if p.TVOS != nil {
+		p.TVOS.Secret = orDefault(p.TVOS.Secret, "TVOS_PROVISIONING_PROFILE_B64")
+		for i := range p.TVOS.Extensions {
+			ext := &p.TVOS.Extensions[i]
+			ext.Secret = orDefault(ext.Secret, extensionSecret("TVOS", ext.BundleID))
 		}
 	}
 	return &p, p.validate()
@@ -230,16 +265,25 @@ func (p *Project) validate() error {
 			return fail("infisical.required: %q is not a secret name", name)
 		}
 	}
+	if p.TVOS != nil && p.IOS == nil {
+		return fail("[tvos] is the tvOS build of the app in [ios]: add [ios]")
+	}
 	if p.IOS != nil {
 		if p.IOS.BundleID == "" || p.IOS.Name == "" {
 			return fail("[ios] needs bundle_id and name")
 		}
-		seenID, seenSecret := map[string]bool{}, map[string]bool{}
-		for _, target := range p.IOS.Targets() {
+		// A bundle ID may be signed once on each platform.
+		type signing struct {
+			bundleID string
+			tvos     bool
+		}
+		seenID, seenSecret := map[signing]bool{}, map[string]bool{}
+		for _, target := range p.Targets() {
 			if target.BundleID == "" {
-				return fail("every [[ios.extension]] needs bundle_id")
+				return fail("every [[ios.extension]] and [[tvos.extension]] needs bundle_id")
 			}
-			if seenID[target.BundleID] {
+			id := signing{target.BundleID, target.TVOS}
+			if seenID[id] {
 				return fail("bundle ID %s is listed twice", target.BundleID)
 			}
 			if !secretName.MatchString(target.Secret) {
@@ -248,7 +292,7 @@ func (p *Project) validate() error {
 			if seenSecret[target.Secret] {
 				return fail("%s: another target already stores its profile as %s; set secret", target.BundleID, target.Secret)
 			}
-			seenID[target.BundleID], seenSecret[target.Secret] = true, true
+			seenID[id], seenSecret[target.Secret] = true, true
 		}
 	}
 	if p.Android != nil && p.Android.Package == "" {
@@ -267,11 +311,12 @@ func (p *Project) Path(path string) string {
 
 var notSecretChar = regexp.MustCompile(`[^A-Z0-9]`)
 
-// extensionSecret names an extension's profile after the last part of its
-// bundle ID: IOS_SHARE_PROVISIONING_PROFILE_B64 for com.example.app.share.
-func extensionSecret(bundleID string) string {
+// extensionSecret names an extension's profile after its platform and the last
+// part of its bundle ID: IOS_SHARE_PROVISIONING_PROFILE_B64 for
+// com.example.app.share on iOS.
+func extensionSecret(platform, bundleID string) string {
 	last := bundleID[strings.LastIndex(bundleID, ".")+1:]
-	return "IOS_" + notSecretChar.ReplaceAllString(strings.ToUpper(last), "_") + "_PROVISIONING_PROFILE_B64"
+	return platform + "_" + notSecretChar.ReplaceAllString(strings.ToUpper(last), "_") + "_PROVISIONING_PROFILE_B64"
 }
 
 func orDefault(value, fallback string) string {

@@ -83,6 +83,42 @@ gets a bundle ID and a provisioning profile of its own.
 | `capabilities` | none | As for the app |
 | `secret` | `IOS_<NAME>_PROVISIONING_PROFILE_B64` | The name its profile is stored under. `<NAME>` is the last part of the bundle ID in capitals: `IOS_SHARE_PROVISIONING_PROFILE_B64` for `com.example.app.share`. Set it when two extensions would get the same name |
 
+### `[tvos]`
+
+The tvOS build of the app in `[ios]`, which it needs. It shares that app's
+bundle ID and app record, so it has no `bundle_id` of its own. Leave the section
+out for an app that does not ship on tvOS; a table with no settings is enough to
+add it.
+
+```toml
+[tvos]
+entitlements = "tvos/App.entitlements"
+
+[[tvos.extension]]
+bundle_id = "com.example.app.topshelf"
+```
+
+`appops ios setup` then also makes a tvOS profile for the app and each tvOS
+extension, and adds the tvOS platform to the app record.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `entitlements` | none | As for the app in `[ios]` |
+| `capabilities` | none | As for the app in `[ios]` |
+| `secret` | `TVOS_PROVISIONING_PROFILE_B64` | The name the app's tvOS profile is stored under |
+
+`[[tvos.extension]]` takes the settings of `[[ios.extension]]`, and its profile
+is stored as `TVOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]`
+applies to the tvOS targets too.
+
+The app's bundle ID has one set of capabilities for both platforms: it gets what
+either asks for. When both entitlements files set the same capability, give it
+the same settings, or each run changes them back and forth and remakes the
+profiles.
+
+Once a version has been approved on both platforms, Apple does not let you
+remove one from the app record.
+
 ### `[android]`
 
 Leave the section out for an app that does not ship on Android.

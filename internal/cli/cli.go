@@ -74,6 +74,8 @@ func New(d Deps) *cobra.Command {
 		Short: "Set up TestFlight distribution and store what CI signs and uploads with",
 		Long: `Set up TestFlight distribution for the app in appops.toml.
 
+With a [tvos] table, sets up the app's tvOS build as well.
+
 Registers the bundle IDs of the app and its extensions, turns on their
 capabilities, assigns the App Groups, finds or creates the team's distribution
 certificate, makes App Store provisioning profiles, the app record and the

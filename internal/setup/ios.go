@@ -15,7 +15,6 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/auron-labs/appops/internal/asc"
-	"github.com/auron-labs/appops/internal/config"
 )
 
 // identity is the team's distribution certificate with its private key.
@@ -25,10 +24,23 @@ type identity struct {
 	password      string
 }
 
-// IOS sets up TestFlight distribution for the app and its extensions: bundle
-// IDs, capabilities, App Groups, the team's distribution certificate, App
-// Store provisioning profiles, the app record and the TestFlight group, then
-// the secrets a workflow signs and uploads with.
+// bundle is one bundle ID, with what the targets signed with it ask of it. An
+// app that also ships on tvOS has one bundle ID for two targets.
+type bundle struct {
+	identifier   string
+	capabilities []string
+	entitlements []string
+	// resource is its ID at Apple, "" when a check found it missing.
+	resource string
+	// changed is set when the run changed it, which makes its profiles useless:
+	// a profile keeps the capabilities its bundle ID had when it was made.
+	changed bool
+}
+
+// IOS sets up TestFlight distribution for the app and its extensions, on iOS
+// and on tvOS: bundle IDs, capabilities, App Groups, the team's distribution
+// certificate, App Store provisioning profiles, the app record and the
+// TestFlight group, then the secrets a workflow signs and uploads with.
 func (e *Env) IOS(ctx context.Context) error {
 	cfg := e.Config.IOS
 	r := e.Report
@@ -57,46 +69,59 @@ func (e *Env) IOS(ctx context.Context) error {
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 	apple := &asc.Client{Run: e.Run, Key: key, AppleID: e.Config.Team.AppleID, Dir: work}
-	targets := cfg.Targets()
+	targets := e.Config.Targets()
+	var bundles []*bundle
+	byIdentifier := map[string]*bundle{}
+	for _, target := range targets {
+		id := byIdentifier[target.BundleID]
+		if id == nil {
+			id = &bundle{identifier: target.BundleID}
+			byIdentifier[target.BundleID] = id
+			bundles = append(bundles, id)
+		}
+		for _, capability := range target.Capabilities {
+			if !slices.Contains(id.capabilities, capability) {
+				id.capabilities = append(id.capabilities, capability)
+			}
+		}
+		if file := target.Entitlements; file != "" && !slices.Contains(id.entitlements, file) {
+			id.entitlements = append(id.entitlements, file)
+		}
+	}
 
 	r.Section("Bundle IDs")
-	// "" for a bundle ID that a check found missing.
-	bundles := make([]string, len(targets))
-	for i, target := range targets {
-		bundles[i], err = apple.BundleID(ctx, target.BundleID)
+	for _, id := range bundles {
+		id.resource, err = apple.BundleID(ctx, id.identifier)
 		switch {
 		case err != nil:
 			return err
-		case bundles[i] != "":
-			r.Foundf("%s", target.BundleID)
+		case id.resource != "":
+			r.Foundf("%s", id.identifier)
 		case e.Check:
-			r.Missingf("%s", target.BundleID)
+			r.Missingf("%s", id.identifier)
 		default:
 			name := cfg.Name
-			if i > 0 {
-				name += " " + target.BundleID[strings.LastIndex(target.BundleID, ".")+1:]
+			if id.identifier != cfg.BundleID {
+				name += " " + id.identifier[strings.LastIndex(id.identifier, ".")+1:]
 			}
-			if bundles[i], err = apple.CreateBundleID(ctx, target.BundleID, name); err != nil {
+			if id.resource, err = apple.CreateBundleID(ctx, id.identifier, name); err != nil {
 				return err
 			}
-			r.Didf("registered %s", target.BundleID)
+			r.Didf("registered %s", id.identifier)
 		}
 	}
 
-	// A profile keeps the capabilities its bundle ID had when it was made, so
-	// a change here makes the target's existing profiles useless.
-	changed := make([]bool, len(targets))
-	wantsCapabilities := len(cfg.AppGroups) > 0 || slices.ContainsFunc(targets, func(t config.Target) bool {
-		return t.Entitlements != "" || len(t.Capabilities) > 0
+	wantsCapabilities := len(cfg.AppGroups) > 0 || slices.ContainsFunc(bundles, func(b *bundle) bool {
+		return len(b.entitlements) > 0 || len(b.capabilities) > 0
 	})
-	if wantsCapabilities && slices.ContainsFunc(bundles, func(id string) bool { return id != "" }) {
+	if wantsCapabilities && slices.ContainsFunc(bundles, func(b *bundle) bool { return b.resource != "" }) {
 		r.Section("Capabilities")
 	}
-	for i, target := range targets {
-		if bundles[i] == "" {
+	for _, id := range bundles {
+		if id.resource == "" {
 			continue
 		}
-		if changed[i], err = e.capabilities(ctx, apple, target, bundles[i]); err != nil {
+		if err := e.capabilities(ctx, apple, id); err != nil {
 			return err
 		}
 	}
@@ -117,12 +142,8 @@ func (e *Env) IOS(ctx context.Context) error {
 		case e.Check:
 			r.Missingf("%s on every target, as far as the stored profiles show", groups)
 		default:
-			assigned, err := e.assignAppGroups(ctx, apple, bundles)
-			if err != nil {
+			if err := e.assignAppGroups(ctx, apple, bundles); err != nil {
 				return err
-			}
-			for i := range changed {
-				changed[i] = changed[i] || assigned[i]
 			}
 		}
 	}
@@ -137,19 +158,28 @@ func (e *Env) IOS(ctx context.Context) error {
 	profiles := make([][]byte, len(targets))
 	teamID := ""
 	for i, target := range targets {
-		if bundles[i] == "" || signer == nil {
-			r.Missingf("a profile for %s", target.BundleID)
+		id := byIdentifier[target.BundleID]
+		profileType, what := asc.IOSAppStore, "a profile for "+target.BundleID
+		if target.TVOS {
+			profileType, what = asc.TVOSAppStore, "a tvOS profile for "+target.BundleID
+		}
+		if id.resource == "" || signer == nil {
+			r.Missingf("%s", what)
 			continue
 		}
-		name := profileName(target.BundleID, signer.certificateID)
-		existing, err := apple.AppStoreProfiles(ctx, name)
+		suffix := signer.certificateID
+		if target.TVOS {
+			suffix = "tvOS " + suffix
+		}
+		name := profileName(target.BundleID, suffix)
+		existing, err := apple.Profiles(ctx, profileType, name)
 		if err != nil {
 			return err
 		}
-		id := ""
+		profileID := ""
 		for _, profile := range existing {
-			if id == "" && !changed[i] && profile.Usable(e.Now()) {
-				id = profile.ID
+			if profileID == "" && !id.changed && profile.Usable(e.Now()) {
+				profileID = profile.ID
 			} else if !e.Check {
 				// Expired, invalidated by a capability change, or a duplicate.
 				if err := apple.DeleteProfile(ctx, profile.ID); err != nil {
@@ -158,18 +188,18 @@ func (e *Env) IOS(ctx context.Context) error {
 			}
 		}
 		created := false
-		if id == "" {
+		if profileID == "" {
 			if e.Check {
-				r.Missingf("a profile for %s and this certificate", target.BundleID)
+				r.Missingf("%s and this certificate", what)
 				continue
 			}
-			if id, err = apple.CreateAppStoreProfile(ctx, name, bundles[i], signer.certificateID); err != nil {
+			if profileID, err = apple.CreateProfile(ctx, profileType, name, id.resource, signer.certificateID); err != nil {
 				return err
 			}
 			created = true
 		}
-		path := filepath.Join(work, target.BundleID+".mobileprovision")
-		if err := apple.DownloadProfile(ctx, id, path); err != nil {
+		path := filepath.Join(work, target.Secret+".mobileprovision")
+		if err := apple.DownloadProfile(ctx, profileID, path); err != nil {
 			return err
 		}
 		info, err := apple.InspectProfile(ctx, path)
@@ -182,7 +212,7 @@ func (e *Env) IOS(ctx context.Context) error {
 				continue
 			}
 			// Of no use: the next run makes another.
-			if err := apple.DeleteProfile(ctx, id); err != nil {
+			if err := apple.DeleteProfile(ctx, profileID); err != nil {
 				return err
 			}
 			return fmt.Errorf("%s does not have the App Group %s: at https://developer.apple.com/account/resources/identifiers/list open that identifier, tick the group under App Groups, then run again",
@@ -227,6 +257,27 @@ func (e *Env) IOS(ctx context.Context) error {
 		r.Didf("created app %s as %q", appID, cfg.Name)
 	}
 
+	if e.Config.TVOS != nil {
+		// Only a check gets here without an app record.
+		has := false
+		if appID != "" {
+			if has, err = apple.HasTVOS(ctx, appID); err != nil {
+				return err
+			}
+		}
+		switch {
+		case has:
+			r.Foundf("the tvOS platform")
+		case e.Check:
+			r.Missingf("the tvOS platform on the app record")
+		default:
+			if err := apple.AddTVOS(ctx, appID); err != nil {
+				return err
+			}
+			r.Didf("added the tvOS platform")
+		}
+	}
+
 	r.Section("TestFlight")
 	if appID == "" {
 		r.Missingf("the %s group", cfg.TestFlightGroup)
@@ -258,76 +309,80 @@ func (e *Env) IOS(ctx context.Context) error {
 	return nil
 }
 
-// capabilities turns on what a target's entitlements file and capability list
-// ask for, and reports whether it changed the bundle ID.
-func (e *Env) capabilities(ctx context.Context, apple *asc.Client, target config.Target, bundle string) (changed bool, err error) {
+// capabilities turns on what a bundle ID's entitlements files and capability
+// lists ask for.
+func (e *Env) capabilities(ctx context.Context, apple *asc.Client, id *bundle) error {
 	r := e.Report
-	listed := slices.Clone(target.Capabilities)
+	listed := slices.Clone(id.capabilities)
 	if len(e.Config.IOS.AppGroups) > 0 && !slices.Contains(listed, "APP_GROUPS") {
 		listed = append(listed, "APP_GROUPS")
 	}
 	if len(listed) > 0 {
-		have, err := apple.Capabilities(ctx, bundle)
+		have, err := apple.Capabilities(ctx, id.resource)
 		if err != nil {
-			return false, err
+			return err
 		}
 		for _, capability := range listed {
 			switch {
 			case slices.Contains(have, capability):
-				r.Foundf("%s on %s", capability, target.BundleID)
+				r.Foundf("%s on %s", capability, id.identifier)
 			case e.Check:
-				r.Missingf("%s on %s", capability, target.BundleID)
+				r.Missingf("%s on %s", capability, id.identifier)
 			default:
-				if err := apple.AddCapability(ctx, bundle, capability); err != nil {
-					return changed, err
+				if err := apple.AddCapability(ctx, id.resource, capability); err != nil {
+					return err
 				}
-				changed = true
-				r.Didf("turned on %s for %s", capability, target.BundleID)
+				id.changed = true
+				r.Didf("turned on %s for %s", capability, id.identifier)
 			}
 		}
 	}
 
-	if target.Entitlements == "" {
-		return changed, nil
-	}
-	path := e.Config.Path(target.Entitlements)
-	pending, err := apple.PendingCapabilities(ctx, bundle, path)
-	if err != nil {
-		return changed, err
-	}
-	names := make([]string, len(pending))
-	for i, p := range pending {
-		names[i] = p.Capability
-	}
-	switch {
-	case len(pending) == 0:
-		r.Foundf("what %s asks for on %s", target.Entitlements, target.BundleID)
-	case e.Check:
-		for _, p := range pending {
-			if p.Command != "" {
-				r.Missingf("%s on %s, which only your Apple Account can turn on: %s", p.Capability, target.BundleID, p.Command)
-			} else {
-				r.Missingf("%s on %s", p.Capability, target.BundleID)
+	// A check names a capability once, though two files may ask for it.
+	reported := map[string]bool{}
+	for _, file := range id.entitlements {
+		path := e.Config.Path(file)
+		pending, err := apple.PendingCapabilities(ctx, id.resource, path)
+		if err != nil {
+			return err
+		}
+		names := make([]string, len(pending))
+		for i, p := range pending {
+			names[i] = p.Capability
+		}
+		switch {
+		case len(pending) == 0:
+			r.Foundf("what %s asks for on %s", file, id.identifier)
+		case e.Check:
+			for _, p := range pending {
+				if reported[p.Capability] {
+					continue
+				}
+				reported[p.Capability] = true
+				if p.Command != "" {
+					r.Missingf("%s on %s, which only your Apple Account can turn on: %s", p.Capability, id.identifier, p.Command)
+				} else {
+					r.Missingf("%s on %s", p.Capability, id.identifier)
+				}
 			}
+		default:
+			if err := apple.ApplyCapabilities(ctx, id.resource, path); err != nil {
+				return err
+			}
+			id.changed = true
+			r.Didf("turned on %s for %s", strings.Join(names, ", "), id.identifier)
 		}
-	default:
-		if err := apple.ApplyCapabilities(ctx, bundle, path); err != nil {
-			return changed, err
-		}
-		changed = true
-		r.Didf("turned on %s for %s", strings.Join(names, ", "), target.BundleID)
 	}
-	return changed, nil
+	return nil
 }
 
-// assignAppGroups registers the App Groups and gives them to every target. It
-// reports the targets it changed, whose profiles Apple then invalidates.
-func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []string) ([]bool, error) {
+// assignAppGroups registers the App Groups and gives them to every bundle ID,
+// marking the ones it changed.
+func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []*bundle) error {
 	cfg := e.Config.IOS
 	r := e.Report
-	changed := make([]bool, len(bundles))
 	if err := apple.WebLogin(ctx, "the App Groups have to be set up"); err != nil {
-		return nil, err
+		return err
 	}
 	for _, group := range cfg.AppGroups {
 		id, err := apple.AppGroup(ctx, group)
@@ -335,30 +390,30 @@ func (e *Env) assignAppGroups(ctx context.Context, apple *asc.Client, bundles []
 			// The portal sometimes refuses the listing. The profiles made
 			// next show whether the group is already on the identifiers.
 			r.Notef("could not look up %s (%v)", group, err)
-			return changed, nil
+			return nil
 		}
 		if id == "" {
 			if err := apple.CreateAppGroup(ctx, group, cfg.Name); err != nil {
-				return nil, err
+				return err
 			}
 			if id, err = e.poll(ctx, func() (string, error) { return apple.AppGroup(ctx, group) }); err != nil {
-				return nil, err
+				return err
 			}
 			if id == "" {
-				return nil, fmt.Errorf("%s is registered, but the developer portal does not list it yet: run again in a few minutes", group)
+				return fmt.Errorf("%s is registered, but the developer portal does not list it yet: run again in a few minutes", group)
 			}
 			r.Didf("registered %s", group)
 		}
-		for i, bundle := range bundles {
-			assigned, err := apple.AssignAppGroup(ctx, id, bundle)
+		for _, b := range bundles {
+			assigned, err := apple.AssignAppGroup(ctx, id, b.resource)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			changed[i] = changed[i] || assigned
+			b.changed = b.changed || assigned
 		}
 		r.Didf("assigned %s to every target", group)
 	}
-	return changed, nil
+	return nil
 }
 
 // certificate finds the team's distribution certificate: the copy in the
@@ -516,10 +571,10 @@ func storedProfile(ctx context.Context, apple *asc.Client, work, encoded string)
 	return info, err == nil
 }
 
-// profileName names a target's profile after its bundle ID and certificate,
-// within the 64 characters Apple allows.
-func profileName(bundleID, certificateID string) string {
-	name := bundleID + " " + certificateID
+// profileName names a target's profile after its bundle ID and a suffix that
+// holds its certificate, within the 64 characters Apple allows.
+func profileName(bundleID, suffix string) string {
+	name := bundleID + " " + suffix
 	if over := len(name) - 64; over > 0 {
 		name = name[over:]
 	}

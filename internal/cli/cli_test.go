@@ -222,6 +222,85 @@ func TestIOSSetupReplacesProfilesWhenACapabilityIsAdded(t *testing.T) {
 	}
 }
 
+func TestAddingTVOSToAnIOSAppSetsUpBothPlatforms(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom)
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	iosBefore := w.folders["app-project|prod|/testflight"]["IOS_PROVISIONING_PROFILE_B64"]
+
+	config := omnom + `
+[tvos]
+entitlements = "TV.entitlements"
+
+[[tvos.extension]]
+bundle_id = "com.auronlabs.omnom.topshelf"
+`
+	for name, content := range map[string]string{"appops.toml": config, "TV.entitlements": "ICLOUD\nPUSH_NOTIFICATIONS\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	changes := len(w.changes)
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || len(w.changes) != changes {
+		t.Fatalf("check must report tvOS as missing and change nothing: %v, %v\n%s", err, w.changes[changes:], out)
+	}
+	for _, want := range []string{
+		"missing com.auronlabs.omnom.topshelf",
+		"missing PUSH_NOTIFICATIONS on com.auronlabs.omnom",
+		"missing a tvOS profile for com.auronlabs.omnom",
+		"missing the tvOS platform on the app record",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check does not report %q:\n%s", want, out)
+		}
+	}
+
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup with tvOS: %v\n%s", err, out)
+	}
+	if !w.tvos["6850000001"] {
+		t.Error("the app record was not given the tvOS platform")
+	}
+	app := w.bundleIDs["com.auronlabs.omnom"]
+	var kinds []string
+	for _, p := range w.profiles {
+		if p.state != "ACTIVE" {
+			t.Errorf("%s was left %s", p.name, p.state)
+		}
+		if p.bundle == app {
+			kinds = append(kinds, p.kind)
+		}
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, []string{"IOS_APP_STORE", "TVOS_APP_STORE"}) || len(w.profiles) != 4 {
+		t.Errorf("want the app signed for iOS and tvOS among 4 profiles, got %v among %d", kinds, len(w.profiles))
+	}
+	stored := w.folders["app-project|prod|/testflight"]
+	if stored["IOS_PROVISIONING_PROFILE_B64"] == iosBefore {
+		t.Error("the iOS app still stores the profile made before tvOS asked for push notifications")
+	}
+	if stored["TVOS_PROVISIONING_PROFILE_B64"] == "" || stored["TVOS_TOPSHELF_PROVISIONING_PROFILE_B64"] == "" ||
+		stored["TVOS_PROVISIONING_PROFILE_B64"] == stored["IOS_PROVISIONING_PROFILE_B64"] {
+		t.Error("the tvOS profiles were not stored under their own names")
+	}
+	topShelf := w.bundleIDs["com.auronlabs.omnom.topshelf"]
+	if len(w.assigned[topShelf]) != 1 {
+		t.Errorf("the tvOS extension has App Groups %v", w.assigned[topShelf])
+	}
+
+	changes, writes := len(w.changes), w.writes
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("second ios setup: %v\n%s", err, out)
+	}
+	if len(w.changes) != changes || w.writes != writes {
+		t.Errorf("the second run changed something: %v, %d writes", w.changes[changes:], w.writes-writes)
+	}
+}
+
 func TestIOSSetupAdoptsTheCertificateAnAppAlreadyStores(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, omnom)
@@ -363,7 +442,8 @@ func TestConfigErrorsNameTheSetting(t *testing.T) {
 			"[ios]\nbundle_id = \"a.b\"\nname = \"A\"\n[[ios.extension]]\nbundle_id = \"a.b.share\"\n[[ios.extension]]\nbundle_id = \"a.c.share\"\n",
 			"already stores its profile as IOS_SHARE_PROVISIONING_PROFILE_B64",
 		},
-		"no platform": {"[infisical]\nenv = \"prod\"\n", "no [ios] or [android]"},
+		"tvOS without iOS": {"[tvos]\n", "add [ios]"},
+		"no platform":      {"[infisical]\nenv = \"prod\"\n", "no [ios] or [android]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := appops(w, project(t, tc.config), "check")

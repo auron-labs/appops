@@ -44,6 +44,10 @@ name = {{quote .Name}}
 # bundle_id = {{quote (print .IOS ".share")}}
 # entitlements = "ios/ShareExtension/ShareExtension.entitlements"
 
+# The tvOS build of the same app, under the same bundle ID.
+# [tvos]
+# entitlements = "tvos/App.entitlements"
+
 [android]
 package = {{quote .Android}}
 `))
