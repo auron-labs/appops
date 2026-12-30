@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,10 +120,11 @@ func (c *Client) BundleID(ctx context.Context, identifier string) (string, error
 	return "", nil
 }
 
-// CreateBundleID registers a bundle identifier and returns its resource ID.
-func (c *Client) CreateBundleID(ctx context.Context, identifier, name string) (string, error) {
+// CreateBundleID registers a bundle identifier and returns its resource ID. The
+// platform is IOS, which tvOS shares, or UNIVERSAL.
+func (c *Client) CreateBundleID(ctx context.Context, identifier, name, platform string) (string, error) {
 	var created one[struct{}]
-	err := c.json(ctx, &created, "bundle-ids", "create", "--identifier", identifier, "--name", name, "--platform", "IOS")
+	err := c.json(ctx, &created, "bundle-ids", "create", "--identifier", identifier, "--name", name, "--platform", platform)
 	return created.Data.ID, err
 }
 
@@ -242,6 +244,7 @@ type Certificate struct {
 }
 
 type certificateAttributes struct {
+	Type    string  `json:"certificateType"`
 	Content string  `json:"certificateContent"`
 	Expires apiTime `json:"expirationDate"`
 }
@@ -252,11 +255,31 @@ func (c *Client) DistributionCertificates(ctx context.Context) ([]Certificate, e
 	if err := c.json(ctx, &found, "certificates", "list", "--certificate-type", "DISTRIBUTION", "--paginate"); err != nil {
 		return nil, err
 	}
+	return certificates(found), nil
+}
+
+// DeveloperIDCertificates lists the team's Developer ID Application
+// certificates. Only the team's Account Holder can create one, in the
+// developer portal: Apple refuses every API key.
+func (c *Client) DeveloperIDCertificates(ctx context.Context) ([]Certificate, error) {
+	// Filtered here: the API has refused the _G2 type as a filter while it
+	// issued certificates of that type.
+	var found list[certificateAttributes]
+	if err := c.json(ctx, &found, "certificates", "list", "--paginate"); err != nil {
+		return nil, err
+	}
+	found.Data = slices.DeleteFunc(found.Data, func(cert resource[certificateAttributes]) bool {
+		return cert.Attributes.Type != "DEVELOPER_ID_APPLICATION" && cert.Attributes.Type != "DEVELOPER_ID_APPLICATION_G2"
+	})
+	return certificates(found), nil
+}
+
+func certificates(found list[certificateAttributes]) []Certificate {
 	certificates := make([]Certificate, len(found.Data))
 	for i, cert := range found.Data {
 		certificates[i] = Certificate{ID: cert.ID, Content: strings.Join(strings.Fields(cert.Attributes.Content), ""), Expires: cert.Attributes.Expires.Time}
 	}
-	return certificates, nil
+	return certificates
 }
 
 // CreateDistributionCertificate makes a certificate with a new private key,
@@ -292,10 +315,12 @@ func (p Profile) Usable(now time.Time) bool {
 	return p.State == "ACTIVE" && p.Expires.After(now)
 }
 
-// The profile types that sign a build for App Store Connect.
+// The profile types that sign a build for App Store Connect, and for a Mac app
+// that is distributed outside the App Store.
 const (
 	IOSAppStore  = "IOS_APP_STORE"
 	TVOSAppStore = "TVOS_APP_STORE"
+	MacAppDirect = "MAC_APP_DIRECT"
 )
 
 // Profiles lists the profiles of a type with exactly this name, whatever their

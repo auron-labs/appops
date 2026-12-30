@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -23,6 +24,7 @@ type Env struct {
 	Config    *config.Project
 	Run       run.Runner
 	Infisical *infisical.Client
+	HTTP      *http.Client
 	Report    *report.Report
 	// Check reports what exists and what a run would create, and changes
 	// nothing.

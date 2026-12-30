@@ -91,6 +91,50 @@ needs your Apple Account, and prompts for its password and two-factor code.`,
 		},
 	})
 
+	macos := &cobra.Command{Use: "macos", Short: "Developer ID and notarization", Args: cobra.NoArgs}
+	macos.AddCommand(&cobra.Command{
+		Use:   "setup",
+		Short: "Set up signing for Mac downloads and store what CI signs and notarizes with",
+		Long: `Set up the Mac app in appops.toml for distribution outside the Mac App Store.
+
+Finds the team's Developer ID certificate, stores it with the API key that
+notarizes in Infisical and has Infisical send them to the repository's GitHub
+Actions secrets. An app with a bundle_id under [macos] also gets its bundle IDs,
+capabilities and Developer ID provisioning profiles.
+
+Apple lets only the team's Account Holder create a Developer ID certificate, by
+hand. When there is none, this prepares the request, opens the page that takes
+it and lists what to do there. Run it again after.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return d.run(cmd.Context(), false, "", "macos")
+		},
+	})
+
+	ci := &cobra.Command{Use: "ci", Short: "Steps for a GitHub Actions job", Args: cobra.NoArgs}
+	ci.AddCommand(&cobra.Command{
+		Use:   "install <platform>...",
+		Short: "Install what a job signs and uploads with, from the repository's secrets",
+		Long: `Install on a GitHub Actions runner what the platforms sign and upload with:
+ios, tvos, macos or android. The auron-labs/appops action runs this.
+
+Reads the secrets that appops stored from the environment, under their own
+names. For Apple platforms, which need a macOS runner, it puts the certificates
+in a new keychain, the provisioning profiles where Xcode looks for them and the
+API key in a file, and for macos stores the notary credentials. For android it
+writes the upload keystore and the Play service account's key. The paths are
+outputs of the step.`,
+		ValidArgs: []string{"ios", "tvos", "macos", "android"},
+		Args:      cobra.MatchAll(cobra.MinimumNArgs(1), cobra.OnlyValidArgs),
+		RunE: func(cmd *cobra.Command, platforms []string) error {
+			project, err := config.Load(d.Dir)
+			if err != nil {
+				return err
+			}
+			return d.env(project).Install(cmd.Context(), platforms)
+		},
+	})
+
 	var serviceAccount string
 	androidSetup := &cobra.Command{
 		Use:   "setup",
@@ -143,7 +187,9 @@ secret value. It exits 1 when something is missing.`,
 			RunE: func(cmd *cobra.Command, _ []string) error { return d.run(cmd.Context(), true, "") },
 		},
 		ios,
+		macos,
 		androidCmd,
+		ci,
 	)
 	return root
 }
@@ -158,11 +204,14 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 		if project.IOS != nil {
 			platforms = append(platforms, "ios")
 		}
+		if project.MacOS != nil {
+			platforms = append(platforms, "macos")
+		}
 		if project.Android != nil {
 			platforms = append(platforms, "android")
 		}
 		if len(platforms) == 0 {
-			return fmt.Errorf("%s has no [ios] or [android]", config.FileName)
+			return fmt.Errorf("%s has no [ios], [macos] or [android]", config.FileName)
 		}
 	}
 	env := d.env(project)
@@ -170,10 +219,12 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 	rep := env.Report
 	for _, platform := range platforms {
 		switch {
-		case platform == "ios" && project.IOS == nil, platform == "android" && project.Android == nil:
+		case platform == "ios" && project.IOS == nil, platform == "macos" && project.MacOS == nil, platform == "android" && project.Android == nil:
 			return fmt.Errorf("%s has no [%s]", config.FileName, platform)
 		case platform == "ios":
 			err = env.IOS(ctx)
+		case platform == "macos":
+			err = env.MacOS(ctx)
 		default:
 			err = env.Android(ctx)
 			if err == nil && check && project.Android.Listing != "" {
@@ -218,6 +269,7 @@ func (d Deps) env(project *config.Project) *setup.Env {
 		Config:       project,
 		Run:          d.Run,
 		Infisical:    &infisical.Client{Run: d.Run, Dir: project.Dir, HTTP: d.HTTP},
+		HTTP:         d.HTTP,
 		Report:       report.New(d.Out),
 		Now:          d.Now,
 		PollInterval: d.PollInterval,

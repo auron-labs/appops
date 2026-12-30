@@ -1,0 +1,87 @@
+name: appops
+description: Install the certificate, provisioning profiles and keys that a job signs and uploads an app with
+branding:
+  icon: key
+  color: blue
+
+inputs:
+  platform:
+    description: What the job builds, as ios, tvos, macos or android. Separate several with spaces.
+    required: true
+  working-directory:
+    description: A directory in the project that has the appops.toml.
+    default: .
+
+outputs:
+  keychain:
+    description: Path of the keychain that holds the certificates.
+    value: ${{ steps.install.outputs.keychain }}
+  distribution-identity:
+    description: Name of the distribution certificate, for ios and tvos.
+    value: ${{ steps.install.outputs.distribution-identity }}
+  developer-id-identity:
+    description: Name of the Developer ID certificate, for macos.
+    value: ${{ steps.install.outputs.developer-id-identity }}
+  notary-profile:
+    description: Name of the notarytool profile in the keychain, for macos.
+    value: ${{ steps.install.outputs.notary-profile }}
+  ios-profile:
+    description: Path of the app's iOS provisioning profile.
+    value: ${{ steps.install.outputs.ios-profile }}
+  tvos-profile:
+    description: Path of the app's tvOS provisioning profile.
+    value: ${{ steps.install.outputs.tvos-profile }}
+  macos-profile:
+    description: Path of the app's Developer ID provisioning profile, when it has one.
+    value: ${{ steps.install.outputs.macos-profile }}
+  asc-key:
+    description: Path of the App Store Connect API key, a .p8 file.
+    value: ${{ steps.install.outputs.asc-key }}
+  keystore:
+    description: Path of the Android upload keystore.
+    value: ${{ steps.install.outputs.keystore }}
+  play-service-account:
+    description: Path of the Play service account's JSON key.
+    value: ${{ steps.install.outputs.play-service-account }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download appops
+      shell: bash
+      run: |
+        # The release that this version of the action belongs to.
+        version=$(sed -n 's/.*"\.": *"\([^"]*\)".*/\1/p' "$GITHUB_ACTION_PATH/.release-please-manifest.json")
+        case $RUNNER_OS in
+          Linux) os=linux ;;
+          macOS) os=darwin ;;
+          *) echo "::error::The appops action runs on macOS and Linux, not $RUNNER_OS." && exit 1 ;;
+        esac
+        case $RUNNER_ARCH in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "::error::appops has no build for $RUNNER_ARCH." && exit 1 ;;
+        esac
+        archive="appops_${version}_${os}_${arch}.tar.gz"
+        mkdir -p "$RUNNER_TEMP/appops"
+        cd "$RUNNER_TEMP/appops"
+        for file in "$archive" checksums.txt; do
+          curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://github.com/auron-labs/appops/releases/download/v$version/$file"
+        done
+        grep " $archive\$" checksums.txt >archive.txt
+        if command -v sha256sum >/dev/null; then
+          sha256sum --check archive.txt
+        else
+          shasum --algorithm 256 --check archive.txt
+        fi
+        tar -xzf "$archive" appops
+    - name: Install the signing files
+      id: install
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        read -ra platforms <<<"$PLATFORM"
+        "$RUNNER_TEMP/appops/appops" ci install "${platforms[@]}"

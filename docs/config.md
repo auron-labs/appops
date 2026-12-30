@@ -119,6 +119,43 @@ profiles.
 Once a version has been approved on both platforms, Apple does not let you
 remove one from the app record.
 
+### `[macos]`
+
+The app as a download for Macs, from outside the Mac App Store: signed with the
+team's Developer ID and notarized. Leave the section out for an app that does
+not ship on macOS. A table with no settings is enough for most apps:
+
+```toml
+[macos]
+```
+
+An app that uses a capability such as push notifications or iCloud also needs a
+provisioning profile. Set `bundle_id` for it:
+
+```toml
+[macos]
+bundle_id = "com.example.app"
+name = "Example"
+entitlements = "macos/App.entitlements"
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `bundle_id` | none | The app's bundle identifier. With it, `appops macos setup` registers the identifier, turns on its capabilities and makes a Developer ID provisioning profile. It may be the one in `[ios]` |
+| `name` | `name` in `[ios]` | The name of new bundle IDs. Required with `bundle_id` when there is no `[ios]` |
+| `entitlements` | none | As for the app in `[ios]` |
+| `capabilities` | none | As for the app in `[ios]` |
+| `secret` | `MACOS_PROVISIONING_PROFILE_B64` | The name the app's profile is stored under |
+
+`[[macos.extension]]` takes the settings of `[[ios.extension]]`, for each
+extension that needs a profile, and its profile is stored as
+`MACOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]` does not apply
+to macOS.
+
+When `[ios]` has the same `bundle_id`, turning on a capability for one platform
+makes the other's profiles invalid. The run says so: run the other platform's
+setup after it.
+
 ### `[android]`
 
 Leave the section out for an app that does not ship on Android.
@@ -180,7 +217,7 @@ project_id = "<the team project's ID>"
 | --- | --- | --- |
 | `team.apple_id` | none | The Apple Account that signs in when a run creates an app record or assigns an App Group |
 | `team.testers` | none | Emails to add to each app's TestFlight group. An internal group takes only App Store Connect users with access to the app |
-| `team.infisical.project_id` | required | The Infisical project that holds the team's API key, distribution certificate and Play service account |
+| `team.infisical.project_id` | required | The Infisical project that holds the team's API key, signing certificates and Play service account |
 | `team.infisical.env` | `prod` | |
 | `team.infisical.path` | `/` | |
 | `team.infisical.profile` | The profile the `infisical` CLI selects | For a team project in another organization or instance |
