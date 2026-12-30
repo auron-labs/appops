@@ -81,6 +81,13 @@ type IOS struct {
 	AppGroups       []string `toml:"app_groups"`
 	TestFlightGroup string   `toml:"testflight_group"`
 	Extensions      []Target `toml:"extension"`
+	// MyGo is the directory of the MyGo project that 'ios build' builds.
+	// Workspace or Project, with Scheme, name an Xcode build instead. With none
+	// of them set, a mygo.json or mygo.config.ts beside appops.toml means MyGo.
+	MyGo      string `toml:"mygo"`
+	Workspace string `toml:"workspace"`
+	Project   string `toml:"project"`
+	Scheme    string `toml:"scheme"`
 }
 
 // TVOS is the tvOS build of the app in [ios], which shares its bundle ID and
@@ -90,6 +97,8 @@ type TVOS struct {
 	Capabilities []string `toml:"capabilities"`
 	Secret       string   `toml:"secret"`
 	Extensions   []Target `toml:"extension"`
+	// Scheme builds the tvOS app, from the workspace or project in [ios].
+	Scheme string `toml:"scheme"`
 }
 
 // MacOS is an app that Mac users download from outside the Mac App Store,
@@ -311,6 +320,14 @@ func (p *Project) validate() error {
 	}
 	if p.IOS != nil && (p.IOS.BundleID == "" || p.IOS.Name == "") {
 		return fail("[ios] needs bundle_id and name")
+	}
+	if i := p.IOS; i != nil {
+		if i.Workspace != "" && i.Project != "" {
+			return fail("[ios] takes workspace or project, not both")
+		}
+		if i.MyGo != "" && (i.Workspace != "" || i.Project != "" || i.Scheme != "") {
+			return fail("[ios] takes mygo, or workspace or project with scheme, not both")
+		}
 	}
 	if m := p.MacOS; m != nil {
 		if m.BundleID == "" && (m.Entitlements != "" || len(m.Capabilities) > 0 || len(m.Extensions) > 0) {

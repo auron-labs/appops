@@ -3,7 +3,8 @@
 A Go CLI that sets up app releases: Apple signing and store records through the
 `asc` CLI, an Android upload keystore, Play access check and store listing, the
 secrets in Infisical, and the Infisical sync that sends them to GitHub Actions
-secrets. `action.yml` is a GitHub Action that installs those secrets on a runner.
+secrets. `ios build` builds and uploads to TestFlight on a Mac. `action.yml` is a
+GitHub Action that installs those secrets on a runner.
 
 Read [docs/requirements.md](docs/requirements.md) before changing behaviour: it
 holds the product rules, the contracts with `asc` and Infisical, and what is
@@ -14,7 +15,7 @@ deliberately out of scope. [docs/config.md](docs/config.md) is the reference for
 
 - Never run `infisical`, `asc` or `gplay`, and never run the built `appops` in a
   way that reaches them (`doctor`, `check`, `ios setup`, `macos setup`,
-  `android setup`, `android listing`). They act on the user's real Apple team
+  `ios build`, `android setup`, `android listing`). They act on the user's real Apple team
   and Play account, and on Infisical projects that hold production secrets. The
   user runs those. `appops --help`, `--version` and `init` are safe.
 - Never ask for a secret value, and never write one to output, an error, a log
@@ -42,11 +43,13 @@ Conventional Commits: release-please reads them to cut releases.
 | `cmd/appops` | Entrypoint: signals, exit codes, Sentry |
 | `internal/cli` | The command tree, `init`, `doctor`, and the tests |
 | `internal/config` | `appops.toml`, the user's file, defaults and validation |
-| `internal/setup` | The steps: `ios.go`, `macos.go`, `android.go`, `listing.go`, what the Apple platforms share in `apple.go`, the secret storage and GitHub sync in `setup.go`, and `install.go` for a runner |
+| `internal/setup` | The steps: `ios.go`, `macos.go`, `android.go`, `listing.go`, what the Apple platforms share in `apple.go`, `ios build` in `build.go`, the secret storage and GitHub sync in `setup.go`, and `install.go` for a runner |
 | `internal/asc` | One typed method per `asc` command used |
 | `internal/gplay` | One typed method per `gplay` command used |
 | `internal/keychain` | The macOS tools that hold certificates and notary credentials |
 | `internal/infisical` | The `infisical` CLI for secrets, its REST API for syncs |
+| `internal/xcode` | `xcodebuild`, the signing settings it is given, and reading a profile |
+| `internal/mygo` | The `mygo` build and publish commands |
 | `internal/android` | Keystore generation and the Play access check |
 | `internal/run` | Running external tools; the seam the tests replace |
 | `internal/report` | The `found` / `missing` / `done` lines and the missing count |

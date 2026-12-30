@@ -1,13 +1,14 @@
 name: appops
-description: Install the certificate, provisioning profiles and keys that a job signs and uploads an app with
+description: Put appops on the job's PATH and install the certificate, provisioning profiles and keys it signs and uploads an app with
 branding:
   icon: key
   color: blue
 
 inputs:
   platform:
-    description: What the job builds, as ios, tvos, macos or android. Separate several with spaces.
-    required: true
+    description: What to install signing files for, as ios, tvos, macos or android. Separate several with spaces. Leave out to only get appops, such as for 'appops ios build'.
+    required: false
+    default: ""
   working-directory:
     description: A directory in the project that has the appops.toml.
     default: .
@@ -76,7 +77,9 @@ runs:
           shasum --algorithm 256 --check archive.txt
         fi
         tar -xzf "$archive" appops
+        pwd >>"$GITHUB_PATH"
     - name: Install the signing files
+      if: inputs.platform != ''
       id: install
       shell: bash
       working-directory: ${{ inputs.working-directory }}

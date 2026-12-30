@@ -45,7 +45,7 @@ Where the app's release secrets are stored.
 | `project_id` | `INFISICAL_PROJECT_ID`, then the project `infisical init` linked | The app's Infisical project |
 | `env` | `prod` | The environment's slug |
 | `path` | `/release` | The folder. Infisical sends everything in it to GitHub, so keep it for release secrets |
-| `required` | none | Names of secrets the release workflow needs that appops does not write. `appops check` reports the ones the folder lacks |
+| `required` | none | Names of secrets the release workflow needs that appops does not write. `appops check` reports the ones the folder lacks, and `appops ios build` gives them to the build when it reads Infisical |
 
 ### `[github]`
 
@@ -68,6 +68,9 @@ Leave the section out for an app that does not ship on iOS.
 | `app_groups` | none | App Groups shared by the app and every extension. Each is registered, assigned to every target and checked in every profile |
 | `testflight_group` | `Internal` | The internal TestFlight group, which gets every build. Its testers are `team.testers` |
 | `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
+| `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml` | The directory of the MyGo project that `appops ios build` builds |
+| `workspace`, `project` | none | The Xcode workspace or project that `appops ios build` builds instead. One of the two, with `scheme` |
+| `scheme` | none | The Xcode scheme of the app |
 
 A target can use `entitlements`, `capabilities` or both.
 
@@ -106,6 +109,7 @@ extension, and adds the tvOS platform to the app record.
 | `entitlements` | none | As for the app in `[ios]` |
 | `capabilities` | none | As for the app in `[ios]` |
 | `secret` | `TVOS_PROVISIONING_PROFILE_B64` | The name the app's tvOS profile is stored under |
+| `scheme` | none | The Xcode scheme that `appops ios build` builds, from the workspace or project in `[ios]`. MyGo builds no tvOS app |
 
 `[[tvos.extension]]` takes the settings of `[[ios.extension]]`, and its profile
 is stored as `TVOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]`

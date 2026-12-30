@@ -25,7 +25,9 @@ appops drives other tools: [`asc`](https://github.com/rorkai/App-Store-Connect-C
 for Apple, the `infisical` CLI for secrets, and
 [`gplay`](https://github.com/tamtom/play-console-cli) for the Google Play store
 listing. It runs on macOS, Linux and
-Windows. Building and uploading the app stays with your build tool.
+Windows. For iOS and tvOS, [`appops ios build`](#build-and-upload-to-testflight)
+also builds the app and uploads it; on other platforms, building and uploading
+stays with your build tool.
 
 ## Before you start
 
@@ -150,6 +152,62 @@ needs a `[tvos]` table in `appops.toml`:
 tvOS profiles. It does not set up an app that ships on tvOS only. See the
 [configuration reference](docs/config.md#tvos).
 
+## Build and upload to TestFlight
+
+On a Mac with Xcode, this builds the app, signs it for the App Store and uploads
+it to TestFlight:
+
+```sh
+appops ios build
+```
+
+A [MyGo](https://github.com/auron-labs/mygo) project with `mygo.json` or
+`mygo.config.ts` beside `appops.toml` needs nothing more; appops runs the
+`go tool mygo` that its `go.mod` pins. Otherwise, say what to build:
+
+```toml
+[ios]
+# A MyGo project in another directory:
+mygo = "packages/mobile"
+# Or an Xcode build:
+# workspace = "Example.xcworkspace"  # or project = "Example.xcodeproj"
+# scheme = "Example"
+
+# The tvOS app, from the same workspace or project.
+# [tvos]
+# scheme = "Example TV"
+```
+
+The signing secrets come from Infisical, or from the environment when
+`IOS_DISTRIBUTION_P12_B64` is set, as in a workflow:
+
+```yaml
+      - uses: auron-labs/appops@<release>
+      - run: appops ios build
+        env:
+          IOS_DISTRIBUTION_P12_B64: ${{ secrets.IOS_DISTRIBUTION_P12_B64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_B64 }}
+          # Each extension's profile, and each TVOS_ profile.
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+```
+
+The certificate goes in a temporary keychain, and it, the profiles and the API
+key are removed when the run ends.
+
+The build number is the minutes since 1970, so that each upload has a higher one
+than the last; `--build-number` sets another. The version stays the project's.
+For MyGo, appops sets the number in `mygo.json` while it builds and puts the
+file back. A `mygo.config.ts` has to read it itself, as
+`ios: { buildNumber: process.env.APPOPS_BUILD_NUMBER }`.
+
+The build sees the environment appops runs in, without the signing secrets. When
+appops reads Infisical, it also gets the secrets named under `required`. Files
+the build needs from a secret, such as a `GoogleService-Info.plist`, have to be
+in place before.
+
 ## macOS
 
 An app that people download, such as from GitHub Releases, needs a `[macos]`
@@ -269,7 +327,8 @@ jobs:
 
 Pin the action to a release's tag or commit: it runs the appops of that release.
 It needs `appops.toml` in the checkout, and stops with the names of the secrets
-that are not set.
+that are not set. It also puts `appops` on the job's `PATH`; without `platform`
+it does only that.
 
 | `platform` | Runner | Secrets | Outputs |
 | --- | --- | --- | --- |

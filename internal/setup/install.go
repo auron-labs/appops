@@ -85,7 +85,7 @@ func (e *Env) Install(ctx context.Context, platforms []string) error {
 		e.Report.Section("App Store Connect API key")
 		// altool finds a key by this name.
 		keyPath = filepath.Join(dir, "AuthKey_"+os.Getenv("ASC_KEY_ID")+".p8")
-		if err := writeSecret(keyPath, "ASC_PRIVATE_KEY_B64"); err != nil {
+		if err := writeSecret(keyPath, "ASC_PRIVATE_KEY_B64", os.Getenv); err != nil {
 			return err
 		}
 		outputs["asc-key"] = keyPath
@@ -104,14 +104,14 @@ func (e *Env) Install(ctx context.Context, platforms []string) error {
 	if slices.Contains(platforms, "android") {
 		e.Report.Section("Google Play")
 		outputs["keystore"] = filepath.Join(dir, "upload.jks")
-		if err := writeSecret(outputs["keystore"], "ANDROID_KEYSTORE_B64"); err != nil {
+		if err := writeSecret(outputs["keystore"], "ANDROID_KEYSTORE_B64", os.Getenv); err != nil {
 			return err
 		}
 		e.Report.Didf("installed the upload keystore")
 		// A job that only builds has no use for it.
 		if os.Getenv("PLAY_SERVICE_ACCOUNT_B64") != "" {
 			outputs["play-service-account"] = filepath.Join(dir, "play-service-account.json")
-			if err := writeSecret(outputs["play-service-account"], "PLAY_SERVICE_ACCOUNT_B64"); err != nil {
+			if err := writeSecret(outputs["play-service-account"], "PLAY_SERVICE_ACCOUNT_B64", os.Getenv); err != nil {
 				return err
 			}
 			e.Report.Didf("installed the service account's key")
@@ -145,7 +145,7 @@ func (e *Env) installCertificates(ctx context.Context, dir string, prefixes []st
 	}
 	outputs["keychain"] = chain.Path
 	for _, prefix := range prefixes {
-		certificate, err := e.installCertificate(ctx, chain, dir, prefix)
+		certificate, err := e.installCertificate(ctx, chain, dir, prefix, os.Getenv)
 		if err != nil {
 			return err
 		}
@@ -165,9 +165,11 @@ func (e *Env) installCertificates(ctx context.Context, dir string, prefixes []st
 	return chain.Search(ctx)
 }
 
-func (e *Env) installCertificate(ctx context.Context, chain *keychain.Keychain, dir, prefix string) (*x509.Certificate, error) {
+// installCertificate imports into the keychain the certificate that secret
+// returns under the names starting with prefix.
+func (e *Env) installCertificate(ctx context.Context, chain *keychain.Keychain, dir, prefix string, secret func(string) string) (*x509.Certificate, error) {
 	path := filepath.Join(dir, "certificate.p12")
-	if err := writeSecret(path, prefix+"_P12_B64"); err != nil {
+	if err := writeSecret(path, prefix+"_P12_B64", secret); err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.Remove(path) }()
@@ -175,7 +177,7 @@ func (e *Env) installCertificate(ctx context.Context, chain *keychain.Keychain, 
 	if err != nil {
 		return nil, fmt.Errorf("reading %s_P12_B64: %w", prefix, err)
 	}
-	password := os.Getenv(prefix + "_P12_PASSWORD")
+	password := secret(prefix + "_P12_PASSWORD")
 	_, certificate, _, err := pkcs12.DecodeChain(p12, password)
 	if err != nil {
 		return nil, fmt.Errorf("%s_P12_B64 does not open with %s_P12_PASSWORD: %w", prefix, prefix, err)
@@ -237,42 +239,54 @@ func (e *Env) fetchIssuer(ctx context.Context, certificate *x509.Certificate) (*
 	return issuer, nil
 }
 
-// installProfiles puts the targets' provisioning profiles where Xcode and
-// other build tools look for them.
+// installProfiles puts the targets' provisioning profiles where build tools
+// look for them.
 func (e *Env) installProfiles(targets []config.Signed, outputs map[string]string) error {
 	e.Report.Section("Provisioning profiles")
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("finding the home directory: %w", err)
-	}
 	seen := map[config.Platform]bool{}
 	for _, target := range targets {
-		name := target.BundleID + "." + string(target.Platform) + profileKinds[target.Platform].extension
-		path := ""
-		// Xcode 16 moved the directory, and older tools read only the first.
-		for _, parent := range []string{"MobileDevice", "Developer/Xcode/UserData"} {
-			dir := filepath.Join(home, "Library", parent, "Provisioning Profiles")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return fmt.Errorf("making the directory for provisioning profiles: %w", err)
-			}
-			path = filepath.Join(dir, name)
-			if err := writeSecret(path, target.Secret); err != nil {
-				return err
-			}
+		paths, err := installProfile(target, "", os.Getenv)
+		if err != nil {
+			return err
 		}
 		if !seen[target.Platform] {
 			seen[target.Platform] = true
-			outputs[string(target.Platform)+"-profile"] = path
+			outputs[string(target.Platform)+"-profile"] = paths[len(paths)-1]
 		}
 		e.Report.Didf("installed the %s profile of %s", target.Platform, target.BundleID)
 	}
 	return nil
 }
 
-// writeSecret decodes the base64 secret in the environment variable name into a
-// file that only the user can read.
-func writeSecret(path, name string) error {
-	data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(os.Getenv(name)), ""))
+// installProfile writes a target's profile, in a file named after prefix and
+// the target, to each directory that a version of Xcode reads, and returns the
+// files.
+func installProfile(target config.Signed, prefix string, secret func(string) string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("finding the home directory: %w", err)
+	}
+	name := prefix + target.BundleID + "." + string(target.Platform) + profileKinds[target.Platform].extension
+	var paths []string
+	// Xcode 16 moved the directory, and older tools read only the first.
+	for _, parent := range []string{"MobileDevice", "Developer/Xcode/UserData"} {
+		dir := filepath.Join(home, "Library", parent, "Provisioning Profiles")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return paths, fmt.Errorf("making the directory for provisioning profiles: %w", err)
+		}
+		path := filepath.Join(dir, name)
+		if err := writeSecret(path, target.Secret, secret); err != nil {
+			return paths, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// writeSecret decodes the base64 secret called name into a file that only the
+// user can read.
+func writeSecret(path, name string, secret func(string) string) error {
+	data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(secret(name)), ""))
 	if err != nil {
 		return fmt.Errorf("%s is not base64", name)
 	}
