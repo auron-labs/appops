@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -575,6 +576,22 @@ func TestCIInstallPreparesARunnerFromTheStoredSecrets(t *testing.T) {
 		if err != nil || base64.StdEncoding.EncodeToString(content) != stored[secret] {
 			t.Errorf("%s does not hold %s: %v", file, secret, err)
 		}
+	}
+
+	// A .p12 exported from a Mac can carry the issuer that is imported after it.
+	p12, _ := base64.StdEncoding.DecodeString(stored["MACOS_DEVELOPER_ID_P12_B64"])
+	password := stored["MACOS_DEVELOPER_ID_P12_PASSWORD"]
+	key, certificate, _, err := pkcs12.DecodeChain(p12, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p12, err = pkcs12.Legacy.Encode(key, certificate, []*x509.Certificate{w.issuerCert}, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MACOS_DEVELOPER_ID_P12_B64", base64.StdEncoding.EncodeToString(p12))
+	if out, err := appops(w, dir, "ci", "install", "macos"); err != nil {
+		t.Fatalf("ci install with the issuer in the .p12: %v\n%s", err, out)
 	}
 
 	// A runner that keeps its disk still has the keychain of the last job.

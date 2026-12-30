@@ -750,16 +750,22 @@ func (w *world) security(args []string) ([]byte, error) {
 			if err != nil {
 				return fail("Unknown format in import.")
 			}
+			if slices.Contains(k.certificates, parsed.Subject.CommonName) {
+				return fail("security: SecKeychainItemImport: The specified item already exists in the keychain.")
+			}
 			k.certificates = append(k.certificates, parsed.Subject.CommonName)
 			return nil, nil
 		}
-		_, parsed, _, err := pkcs12.DecodeChain(content, flag("-P"))
+		_, parsed, chain, err := pkcs12.DecodeChain(content, flag("-P"))
 		if err != nil {
 			return fail("MAC verification failed during PKCS12 import (wrong password?)")
 		}
 		k.identities = append(k.identities, parsed.Subject.CommonName)
 		k.hashes = append(k.hashes, fmt.Sprintf("%X", sha1.Sum(parsed.Raw)))
 		k.silent = false
+		for _, issuer := range chain {
+			k.certificates = append(k.certificates, issuer.Subject.CommonName)
+		}
 	default:
 		w.t.Errorf("unexpected security command: %v", args)
 		return fail("unknown command")

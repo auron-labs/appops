@@ -62,9 +62,15 @@ func (k *Keychain) ImportIdentity(ctx context.Context, p12Path, password string)
 	return k.security(ctx, "set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", k.password, k.Path)
 }
 
-// ImportCertificate adds a certificate without a key, such as an issuer.
+// ImportCertificate adds a certificate without a key, such as an issuer. A
+// PKCS#12 file can carry its issuer, so the keychain may hold it already.
 func (k *Keychain) ImportCertificate(ctx context.Context, path string) error {
-	return k.security(ctx, "import", path, "-k", k.Path)
+	err := k.security(ctx, "import", path, "-k", k.Path)
+	var failed *run.Error
+	if errors.As(err, &failed) && strings.Contains(failed.Stderr, "already exists in the keychain") {
+		return nil
+	}
+	return err
 }
 
 // Search puts the keychain first among the ones that signing tools search.
