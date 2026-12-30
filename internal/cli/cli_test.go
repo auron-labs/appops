@@ -77,7 +77,7 @@ func userSettings(t *testing.T, content string) {
 // appops runs the command line in dir against the world.
 func appops(w *world, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
-	cmd := cli.New(cli.Deps{
+	deps := cli.Deps{
 		Version:      "test",
 		Dir:          dir,
 		Out:          &out,
@@ -86,7 +86,14 @@ func appops(w *world, dir string, args ...string) (string, error) {
 		Now:          time.Now,
 		PollInterval: time.Millisecond,
 		PlayURL:      w.play.URL,
-	})
+	}
+	if w.answers != nil {
+		deps.ReadSecret = func(name string) (string, error) {
+			w.asked = append(w.asked, name)
+			return w.answers[name], nil
+		}
+	}
+	cmd := cli.New(deps)
 	cmd.SetArgs(args)
 	cmd.SetErr(&out)
 	err := cmd.Execute()
@@ -867,7 +874,8 @@ func TestConfigErrorsNameTheSetting(t *testing.T) {
 		"Mac profile without a bundle ID": {
 			"[macos]\ncapabilities = [\"PUSH_NOTIFICATIONS\"]\n", "[macos] needs bundle_id",
 		},
-		"no platform": {"[infisical]\nenv = \"prod\"\n", "no [ios], [macos] or [android]"},
+		"secret in both lists": {"[infisical]\nshared = [\"APP_ID\"]\nrequired = [\"APP_ID\"]\n", "APP_ID is under both"},
+		"nothing to set up":    {"[infisical]\nenv = \"prod\"\n", "nothing to set up"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := appops(w, project(t, tc.config), "check")

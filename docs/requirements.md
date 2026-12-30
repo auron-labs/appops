@@ -57,9 +57,10 @@ These hold for every command and every future feature.
 
 | Command | Does |
 | --- | --- |
-| `init` | Writes `appops.toml`, from `mygo.json` or `--id` and `--name` |
+| `init` | Writes `appops.toml`, from `mygo.json` or `--id` and `--name`, and from the secrets the workflows name. It does not reach Infisical |
 | `doctor` | Checks the tools, the Infisical login and instance, the app's project, the GitHub connection and the team's project |
 | `check` | Runs every configured platform's steps without changing anything |
+| `setup` | The workflow's shared and required secrets, and the sync, for any project with a GitHub repository |
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `macos setup` | Developer ID certificate, notarization key, secrets, sync, and for an app with a `bundle_id`: bundle IDs, capabilities, profiles |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
@@ -169,11 +170,19 @@ includes it when `listing` is set.
 
 ### Shared
 
+- **Shared secrets**: names under `infisical.shared` are copied from the team's
+  project. One that the team lacks comes from the app's folder, or from the user,
+  and is stored for the team.
+- **Asking**: a setup on a terminal asks for the shared and required secrets it
+  cannot find, without showing them. Elsewhere it reports them missing. A check
+  never asks.
 - **Secrets**: every platform's secrets are written to the app's folder once per
   run, and only the ones that differ.
 - **GitHub sync**: one Infisical sync per repository, environment and folder,
   with auto-sync on and deletion off. An existing sync whose last run failed is
   reported by `check` and started again by a setup.
+- **GitHub connection**: the configured one, the only one, or the only one that
+  reaches the repository.
 - **Workflow secrets**: names under `infisical.required` are reported when the
   folder lacks them.
 
@@ -215,6 +224,7 @@ README.
 | `MACOS_DEVELOPER_ID_P12_B64`, `MACOS_DEVELOPER_ID_P12_PASSWORD` | `macos setup`, or the user for a certificate the team already has |
 | `MACOS_DEVELOPER_ID_KEY_B64` | `macos setup`: the private key of the last certificate request. Apps do not get it |
 | `PLAY_SERVICE_ACCOUNT_B64` | `android setup --service-account` |
+| The names under `infisical.shared` | Any setup, or the user |
 
 ### `asc`
 
@@ -246,11 +256,15 @@ session or driven browser.
 - CLI: `export` to read a folder, `secrets folders create` and
   `secrets set --file` to write, `profile current` for the instance,
   `user get token` for the API token. Values go through a file with mode 0600 in
-  a private temporary directory, never through arguments. Every stored value is
-  base64, hex or an identifier, so that the `.env` format cannot garble it.
+  a private temporary directory, never through arguments. The `.env` format holds one
+  line per value, so a PEM key is stored with its line breaks as `\n`, which
+  `actions/create-github-app-token` accepts, and other values of several lines
+  are refused.
 - API, with the CLI's token: `GET` and `POST /v1/secret-syncs/github`,
   `POST /v1/secret-syncs/github/{id}/sync-secrets`,
-  `GET /v1/app-connections/github`. Creating a GitHub connection has no API;
+  `GET /v1/app-connections/github`, and
+  `GET /v1/app-connections/github/{id}/repositories`, which is not in
+  Infisical's API reference: `connection_id` works without it. Creating a GitHub connection has no API;
   the user adds one in the web interface.
 
 ## Out of scope for now

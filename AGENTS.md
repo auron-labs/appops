@@ -14,7 +14,7 @@ deliberately out of scope. [docs/config.md](docs/config.md) is the reference for
 ## Secrets and live services
 
 - Never run `infisical`, `asc` or `gplay`, and never run the built `appops` in a
-  way that reaches them (`doctor`, `check`, `ios setup`, `macos setup`,
+  way that reaches them (`doctor`, `check`, `setup`, `ios setup`, `macos setup`,
   `ios build`, `android setup`, `android listing`). They act on the user's real Apple team
   and Play account, and on Infisical projects that hold production secrets. The
   user runs those. `appops --help`, `--version` and `init` are safe.
@@ -43,7 +43,7 @@ Conventional Commits: release-please reads them to cut releases.
 | `cmd/appops` | Entrypoint: signals, exit codes, Sentry |
 | `internal/cli` | The command tree, `init`, `doctor`, and the tests |
 | `internal/config` | `appops.toml`, the user's file, defaults and validation |
-| `internal/setup` | The steps: `ios.go`, `macos.go`, `android.go`, `listing.go`, what the Apple platforms share in `apple.go`, `ios build` in `build.go`, the secret storage and GitHub sync in `setup.go`, and `install.go` for a runner |
+| `internal/setup` | The steps: `ios.go`, `macos.go`, `android.go`, `listing.go`, what the Apple platforms share in `apple.go`, `ios build` in `build.go`, the secret storage and GitHub sync in `setup.go`, the workflow's other secrets in `secrets.go`, and `install.go` for a runner |
 | `internal/asc` | One typed method per `asc` command used |
 | `internal/gplay` | One typed method per `gplay` command used |
 | `internal/keychain` | The macOS tools that hold certificates and notary credentials |

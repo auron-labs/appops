@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"text/template"
 
 	"github.com/spf13/cobra"
@@ -19,8 +22,11 @@ var configTemplate = template.Must(template.New(config.FileName).Funcs(template.
 		data, err := json.Marshal(s)
 		return string(data), err
 	},
-}).Parse(`# Release setup for this app, read by appops. No secret belongs in this file.
+	"list": func(names []string) string { return `["` + strings.Join(names, `", "`) + `"]` },
+}).Parse(`# Release setup for this project, read by appops. No secret belongs in this file.
+{{- if .IOS}}
 # Delete [ios] or [android] to leave that platform out.
+{{- end}}
 # https://github.com/auron-labs/appops/blob/main/docs/config.md
 
 [infisical]
@@ -28,8 +34,12 @@ env = "prod"
 # Infisical sends everything in this folder to GitHub, so keep it for release
 # secrets only.
 path = "/release"
-# Secrets the release workflow needs that appops does not write.
-# required = ["SENTRY_DSN"]
+# Secrets the workflows need that every project of the team uses. They are kept in
+# the team's Infisical project.
+{{if .Shared}}shared = {{list .Shared}}{{else}}# shared = ["APP_ID", "APP_PRIVATE_KEY"]{{end}}
+# Secrets the workflows need that are this project's own.
+{{if .Required}}required = {{list .Required}}{{else}}# required = ["SENTRY_DSN"]{{end}}
+{{- if .IOS}}
 
 [ios]
 bundle_id = {{quote .IOS}}
@@ -58,6 +68,7 @@ name = {{quote .Name}}
 package = {{quote .Android}}
 # The store listing's text and screenshots, for 'appops android listing'.
 # listing = "fastlane/metadata/android"
+{{- end}}
 `))
 
 func newInit(d Deps) *cobra.Command {
@@ -69,7 +80,11 @@ func newInit(d Deps) *cobra.Command {
 		Long: `Write appops.toml for the project in this directory.
 
 The app's identifier and name come from mygo.json when the directory has one,
-and from --id and --name otherwise.`,
+and from --id and --name otherwise. A project that is not an app needs neither.
+
+The secrets that the workflows in .github/workflows use are listed too. Names
+that a reusable workflow gets through 'secrets: inherit' cannot be seen there:
+add those yourself.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			path := filepath.Join(d.Dir, config.FileName)
@@ -86,8 +101,14 @@ and from --id and --name otherwise.`,
 			if name != "" {
 				values.Name = name
 			}
-			if values.IOS == "" || values.Name == "" {
-				return errors.New("no mygo.json here to read the app from: pass --id and --name")
+			if values.Shared, values.Required, err = workflowSecrets(d.Dir); err != nil {
+				return err
+			}
+			if (values.IOS == "") != (values.Name == "") {
+				return errors.New("an app needs both an identifier and a name: pass --id and --name")
+			}
+			if values.IOS == "" && len(values.Shared) == 0 && len(values.Required) == 0 {
+				return errors.New("found no mygo.json to read an app from and no workflow here that uses secrets: pass --id and --name for an app")
 			}
 			file, err := os.Create(path)
 			if err != nil {
@@ -110,6 +131,54 @@ and from --id and --name otherwise.`,
 // app is what init knows about the project.
 type app struct {
 	Name, IOS, Android string
+	// Shared and Required are the secrets its workflows use.
+	Shared, Required []string
+}
+
+var (
+	workflowSecret = regexp.MustCompile(`\bsecrets\.([A-Z][A-Z0-9_]*)\b`)
+	// signingSecret matches the names that a platform's setup stores.
+	signingSecret = regexp.MustCompile(`^(ASC_(KEY_ID|ISSUER_ID|PRIVATE_KEY_B64|APP_ID)|APPLE_TEAM_ID|IOS_BUNDLE_ID|IOS_DISTRIBUTION_P12_(B64|PASSWORD)|MACOS_DEVELOPER_ID_P12_(B64|PASSWORD)|(IOS|TVOS|MACOS)_(\w+_)?PROVISIONING_PROFILE_B64|ANDROID_KEYSTORE_(B64|PASSWORD)|ANDROID_KEY_ALIAS|PLAY_SERVICE_ACCOUNT_B64)$`)
+)
+
+// sharedNames are the secrets of auron-labs/release-actions that one GitHub App
+// or token provides to every project.
+var sharedNames = []string{"APP_ID", "APP_PRIVATE_KEY", "HOMEBREW_TAP_GITHUB_TOKEN", "RELEASE_PLEASE_PAT"}
+
+// workflowSecrets lists the secrets that the project's workflows use and that no
+// platform's setup stores.
+func workflowSecrets(dir string) (shared, required []string, err error) {
+	files, err := filepath.Glob(filepath.Join(dir, ".github", "workflows", "*.y*ml"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("finding the workflows: %w", err)
+	}
+	seen := map[string]bool{"GITHUB_TOKEN": true} // GitHub provides it.
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading a workflow: %w", err)
+		}
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			for _, match := range workflowSecret.FindAllStringSubmatch(line, -1) {
+				name := match[1]
+				if seen[name] || signingSecret.MatchString(name) {
+					continue
+				}
+				seen[name] = true
+				if slices.Contains(sharedNames, name) {
+					shared = append(shared, name)
+				} else {
+					required = append(required, name)
+				}
+			}
+		}
+	}
+	slices.Sort(shared)
+	slices.Sort(required)
+	return shared, required, nil
 }
 
 // detect reads the app from the build tool's own configuration.

@@ -56,6 +56,9 @@ type world struct {
 	writes      int
 	syncs       []map[string]any
 	connections []map[string]string
+	reaches     map[string][]string // connection ID -> owner/name of its repositories
+	answers     map[string]string   // what the user types when asked for a secret
+	asked       []string            // the secrets the user was asked for
 	syncRuns    int
 	api         *httptest.Server
 
@@ -173,6 +176,10 @@ func newWorld(t *testing.T) *world {
 			w.t.Errorf("sync request: %v", err)
 			return
 		}
+		if _, ok := w.folders[fmt.Sprintf("%v|%v|%v", body["projectId"], body["environment"], body["secretPath"])]; !ok {
+			http.Error(rw, `{"message":"Could not find folder"}`, http.StatusBadRequest)
+			return
+		}
 		body["id"] = fmt.Sprintf("sync-%d", len(w.syncs)+1)
 		body["syncStatus"] = "succeeded"
 		body["environment"] = map[string]any{"slug": body["environment"]}
@@ -186,6 +193,19 @@ func newWorld(t *testing.T) *world {
 	})
 	api.HandleFunc("GET /api/v1/app-connections/github", func(rw http.ResponseWriter, _ *http.Request) {
 		w.reply(rw, map[string]any{"appConnections": w.connections})
+	})
+	api.HandleFunc("GET /api/v1/app-connections/github/{id}/repositories", func(rw http.ResponseWriter, req *http.Request) {
+		repositories, ok := w.reaches[req.PathValue("id")]
+		if !ok {
+			http.Error(rw, `{"message":"Bad credentials"}`, http.StatusBadRequest)
+			return
+		}
+		list := []object{}
+		for _, repository := range repositories {
+			owner, name, _ := strings.Cut(repository, "/")
+			list = append(list, object{"id": 1, "name": name, "owner": object{"login": owner, "id": 1}})
+		}
+		w.reply(rw, object{"repositories": list})
 	})
 	w.api = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+loginToken {
@@ -822,8 +842,11 @@ func (w *world) infisical(command string, f map[string]string) ([]byte, error) {
 		if err != nil {
 			return fail(err.Error())
 		}
-		for _, line := range strings.Fields(string(lines)) {
-			name, value, _ := strings.Cut(line, "=")
+		for line := range strings.Lines(string(lines)) {
+			name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				return fail("invalid format, expected key=value")
+			}
 			secrets[name] = value
 		}
 		w.writes++

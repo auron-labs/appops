@@ -38,6 +38,9 @@ type Env struct {
 	ServiceAccountFile string
 	// PlayURL is the root of Google Play's API.
 	PlayURL string
+	// ReadSecret asks the user for a secret, and returns "" when they skip it.
+	// It is nil when there is nobody to ask.
+	ReadSecret func(name string) (string, error)
 
 	app, team map[string]string
 	// wanted is what the platforms set up so far need in the app's folder.
@@ -63,7 +66,7 @@ func (e *Env) teamSecrets(ctx context.Context) (map[string]string, error) {
 	if e.team == nil {
 		loc := e.Config.Team.Infisical
 		if loc.ProjectID == "" {
-			return nil, fmt.Errorf("the team's Infisical project is not set: add it to %s as\n\n[team.infisical]\nproject_id = \"<the project that holds ASC_KEY_ID>\"", config.UserFile())
+			return nil, fmt.Errorf("the team's Infisical project is not set: add it to %s as\n\n[team.infisical]\nproject_id = \"<the project that holds the team's secrets>\"", config.UserFile())
 		}
 		secrets, err := e.Infisical.Secrets(ctx, loc)
 		if err != nil {
@@ -99,6 +102,9 @@ func (e *Env) want(secrets map[string]string) {
 // Store brings the app's folder in line with the secrets the platforms need.
 func (e *Env) Store(ctx context.Context) error {
 	want := e.wanted
+	if len(want) == 0 {
+		return nil
+	}
 	have, err := e.appSecrets(ctx)
 	if err != nil {
 		return err
@@ -215,27 +221,19 @@ func (e *Env) sync(ctx context.Context, loc infisical.Location) error {
 		return nil
 	}
 
-	connection := e.Config.GitHub.ConnectionID
-	if connection == "" {
-		connections, err := session.GitHubConnections(ctx)
-		if err != nil {
-			return err
-		}
-		switch len(connections) {
-		case 0:
-			return errors.New("Infisical has no GitHub connection: add one once under Organization Settings > App Connections, then run again")
-		case 1:
-			connection = connections[0].ID
-		default:
-			options := make([]string, len(connections))
-			for i, c := range connections {
-				options[i] = fmt.Sprintf("%s (%s)", c.ID, c.Name)
-			}
-			return fmt.Errorf("Infisical has several GitHub connections: set connection_id under [github] to one of %s", strings.Join(options, ", "))
-		}
+	connection, err := e.GitHubConnection(ctx, session)
+	if err != nil {
+		return err
 	}
 	if e.Check {
 		r.Missingf("a sync of %s", label)
+		return nil
+	}
+	// Infisical refuses a sync of a folder that no secret has created yet.
+	if secrets, err := e.appSecrets(ctx); err != nil {
+		return err
+	} else if len(secrets) == 0 {
+		r.Missingf("a sync of %s: add the missing secrets, then run again", label)
 		return nil
 	}
 	name := "release-" + strings.Trim(notSlug.ReplaceAllString(strings.ToLower(repo), "-"), "-")
@@ -244,6 +242,52 @@ func (e *Env) sync(ctx context.Context, loc infisical.Location) error {
 	}
 	r.Didf("created the sync of %s", label)
 	return nil
+}
+
+// GitHubConnection is the Infisical connection that syncs to the repository: the
+// configured one, the only one, or the only one that reaches the repository.
+func (e *Env) GitHubConnection(ctx context.Context, session *infisical.Session) (string, error) {
+	if id := e.Config.GitHub.ConnectionID; id != "" {
+		return id, nil
+	}
+	connections, err := session.GitHubConnections(ctx)
+	if err != nil {
+		return "", err
+	}
+	switch len(connections) {
+	case 0:
+		return "", errors.New("Infisical has no GitHub connection: add one once under Organization Settings > App Connections, then run again")
+	case 1:
+		return connections[0].ID, nil
+	}
+	owner, repo, err := e.repository(ctx)
+	if err != nil {
+		return "", err
+	}
+	var reaching []infisical.Connection
+	var failures []error
+	for _, c := range connections {
+		reaches, err := session.Reaches(ctx, c.ID, owner, repo)
+		if err != nil {
+			// A connection with a revoked token does not rule out the others.
+			failures = append(failures, fmt.Errorf("connection %s: %w", c.Name, err))
+		} else if reaches {
+			reaching = append(reaching, c)
+		}
+	}
+	if len(reaching) == 1 {
+		return reaching[0].ID, nil
+	}
+	problem := fmt.Sprintf("several of Infisical's GitHub connections reach %s/%s", owner, repo)
+	if len(reaching) == 0 {
+		reaching = connections
+		problem = fmt.Sprintf("found no GitHub connection in Infisical that reaches %s/%s: give one access to it on GitHub", owner, repo)
+	}
+	options := make([]string, len(reaching))
+	for i, c := range reaching {
+		options[i] = fmt.Sprintf("%s (%s)", c.ID, c.Name)
+	}
+	return "", errors.Join(append([]error{fmt.Errorf("%s, or set connection_id under [github] to one of %s", problem, strings.Join(options, ", "))}, failures...)...)
 }
 
 // poll looks for a resource until it shows up.

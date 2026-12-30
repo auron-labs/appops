@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -52,6 +53,9 @@ type Secrets struct {
 	ProjectID string `toml:"project_id"`
 	Env       string `toml:"env"`
 	Path      string `toml:"path"`
+	// Shared names secrets that the release workflow needs and every project of
+	// the team uses, such as a GitHub App's key. They live in the team's project.
+	Shared []string `toml:"shared"`
 	// Required names secrets that the release workflow needs and appops does
 	// not write, such as an error-reporting DSN.
 	Required []string `toml:"required"`
@@ -310,9 +314,17 @@ func (p *Project) validate() error {
 	if p.GitHub.Repo != "" && !repoName.MatchString(p.GitHub.Repo) {
 		return fail("github.repo must be owner/name")
 	}
+	for _, name := range p.Infisical.Shared {
+		if !secretName.MatchString(name) {
+			return fail("infisical.shared: %q is not a secret name", name)
+		}
+	}
 	for _, name := range p.Infisical.Required {
 		if !secretName.MatchString(name) {
 			return fail("infisical.required: %q is not a secret name", name)
+		}
+		if slices.Contains(p.Infisical.Shared, name) {
+			return fail("%s is under both infisical.shared and infisical.required", name)
 		}
 	}
 	if p.TVOS != nil && p.IOS == nil {

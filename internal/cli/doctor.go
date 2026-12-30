@@ -16,9 +16,9 @@ func (d Deps) doctor(ctx context.Context) error {
 	rep := report.New(d.Out)
 
 	project, configErr := config.Load(d.Dir)
-	tools := [][2]string{
-		{"asc", "https://github.com/rorkai/App-Store-Connect-CLI"},
-		{"infisical", "https://infisical.com/docs/cli/overview"},
+	tools := [][2]string{{"infisical", "https://infisical.com/docs/cli/overview"}}
+	if configErr != nil || project.IOS != nil || project.MacOS != nil {
+		tools = append(tools, [2]string{"asc", "https://github.com/rorkai/App-Store-Connect-CLI"})
 	}
 	if configErr == nil && project.Android != nil && project.Android.Listing != "" {
 		tools = append(tools, [2]string{"gplay", "https://github.com/tamtom/play-console-cli"})
@@ -60,18 +60,16 @@ func (d Deps) doctor(ctx context.Context) error {
 	} else {
 		rep.Foundf("project %s", projectID)
 	}
-	connections, err := session.GitHubConnections(ctx)
-	switch {
-	case err != nil:
-		rep.Missingf("the GitHub connections: %v", err)
-	case len(connections) == 0:
-		rep.Missingf("a GitHub connection: add one under Organization Settings > App Connections")
-	case len(connections) > 1 && project.GitHub.ConnectionID == "":
-		rep.Missingf("connection_id under [github]: Infisical has %d GitHub connections", len(connections))
-	default:
+	if _, err := d.env(project).GitHubConnection(ctx, session); err != nil {
+		rep.Missingf("a GitHub connection: %v", err)
+	} else {
 		rep.Foundf("GitHub connection")
 	}
 
+	shared := project.Infisical.Shared
+	if len(shared) == 0 && project.IOS == nil && project.MacOS == nil && project.Android == nil {
+		return summary(d.Out, rep)
+	}
 	rep.Section("Team")
 	team := project.Team.Infisical
 	if team.ProjectID == "" {
@@ -91,6 +89,13 @@ func (d Deps) doctor(ctx context.Context) error {
 			}
 		}
 		rep.Foundf("%s", what)
+	}
+	for _, name := range shared {
+		if secrets[name] == "" {
+			rep.Notef("%s is not in the team's Infisical project yet: a setup asks for it", name)
+		} else {
+			rep.Foundf("%s", name)
+		}
 	}
 	if project.IOS != nil || project.MacOS != nil {
 		need("App Store Connect API key", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_CONTENTS")

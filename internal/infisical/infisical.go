@@ -90,9 +90,13 @@ func (c *Client) Secrets(ctx context.Context, loc Location) (map[string]string, 
 	return secrets, nil
 }
 
-// Every value appops stores is base64, hex or an identifier, so anything else
-// is a bug that the .env format would garble.
-var envSafe = regexp.MustCompile(`^[A-Za-z0-9+/=._:@-]+$`)
+// envSafe reports whether a value survives a .env line: the CLI trims space and
+// a pair of quotes, and Infisical expands a ${reference}.
+func envSafe(value string) bool {
+	return value != "" && value == strings.TrimSpace(value) &&
+		!strings.ContainsAny(value, "\r\n") && !strings.Contains(value, "${") &&
+		!strings.HasPrefix(value, `"`) && !strings.HasPrefix(value, "'")
+}
 
 // Set writes secrets to a folder, creating the folder when needed.
 func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]string) error {
@@ -118,8 +122,8 @@ func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]strin
 	sort.Strings(names)
 	var env bytes.Buffer
 	for _, name := range names {
-		if !envSafe.MatchString(secrets[name]) {
-			return fmt.Errorf("the value of %s cannot be written as a .env line", name)
+		if !envSafe(secrets[name]) {
+			return fmt.Errorf("the value of %s holds a line break, a ${reference} or quotes around it, which cannot be stored: use its base64 form", name)
 		}
 		fmt.Fprintf(&env, "%s=%s\n", name, secrets[name])
 	}
@@ -319,6 +323,28 @@ func (s *Session) GitHubConnections(ctx context.Context) ([]Connection, error) {
 	}
 	err := s.call(ctx, http.MethodGet, "/v1/app-connections/github", nil, &list)
 	return list.Connections, err
+}
+
+// Reaches reports whether a GitHub connection has access to a repository. The
+// endpoint serves Infisical's own web interface and is not in its API reference.
+func (s *Session) Reaches(ctx context.Context, connectionID, owner, repo string) (bool, error) {
+	var list struct {
+		Repositories []struct {
+			Name  string `json:"name"`
+			Owner struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+		} `json:"repositories"`
+	}
+	if err := s.call(ctx, http.MethodGet, "/v1/app-connections/github/"+url.PathEscape(connectionID)+"/repositories", nil, &list); err != nil {
+		return false, err
+	}
+	for _, r := range list.Repositories {
+		if strings.EqualFold(r.Owner.Login, owner) && strings.EqualFold(r.Name, repo) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // CreateGitHubSync makes Infisical send a folder to a repository's Actions

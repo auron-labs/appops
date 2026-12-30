@@ -19,6 +19,7 @@ Relative paths start at the directory of `appops.toml`. The `infisical` and
 ```toml
 [infisical]
 path = "/release"
+shared = ["APP_ID", "APP_PRIVATE_KEY"]
 required = ["SENTRY_DSN"]
 
 [ios]
@@ -45,14 +46,15 @@ Where the app's release secrets are stored.
 | `project_id` | `INFISICAL_PROJECT_ID`, then the project `infisical init` linked | The app's Infisical project |
 | `env` | `prod` | The environment's slug |
 | `path` | `/release` | The folder. Infisical sends everything in it to GitHub, so keep it for release secrets |
-| `required` | none | Names of secrets the release workflow needs that appops does not write. `appops check` reports the ones the folder lacks, and `appops ios build` gives them to the build when it reads Infisical |
+| `shared` | none | Names of secrets the workflows need that every project of the team uses, such as a GitHub App's key. Every setup copies them from the team's Infisical project. It asks for one that is missing there and keeps it for the team |
+| `required` | none | Names of secrets the workflows need that are this project's own. Every setup asks for the ones the folder lacks. `appops check` reports the ones the folder lacks, and `appops ios build` gives them to the build when it reads Infisical |
 
 ### `[github]`
 
 | Setting | Default | |
 | --- | --- | --- |
 | `repo` | The `origin` remote | `owner/name` of the repository that receives the secrets |
-| `connection_id` | The only GitHub connection | The Infisical GitHub connection the sync uses. Required when the organization has several |
+| `connection_id` | The only GitHub connection that reaches the repository | The Infisical GitHub connection the sync uses. Needed only when several reach it |
 
 ### `[ios]`
 
@@ -221,7 +223,7 @@ project_id = "<the team project's ID>"
 | --- | --- | --- |
 | `team.apple_id` | none | The Apple Account that signs in when a run creates an app record or assigns an App Group |
 | `team.testers` | none | Emails to add to each app's TestFlight group. An internal group takes only App Store Connect users with access to the app |
-| `team.infisical.project_id` | required | The Infisical project that holds the team's API key, signing certificates and Play service account |
+| `team.infisical.project_id` | required for a platform or `shared` | The Infisical project that holds the team's API key, signing certificates, Play service account and `shared` secrets |
 | `team.infisical.env` | `prod` | |
 | `team.infisical.path` | `/` | |
 | `team.infisical.profile` | The profile the `infisical` CLI selects | For a team project in another organization or instance |

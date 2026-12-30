@@ -37,6 +37,8 @@ type Deps struct {
 	PollInterval time.Duration
 	// PlayURL is the root of Google Play's API.
 	PlayURL string
+	// ReadSecret asks the user for a secret, and is nil without a terminal.
+	ReadSecret func(name string) (string, error)
 }
 
 // Defaults are the dependencies of the real command.
@@ -50,6 +52,7 @@ func Defaults(version, dir string, out io.Writer) Deps {
 		Now:          time.Now,
 		PollInterval: 5 * time.Second,
 		PlayURL:      android.PlayURL,
+		ReadSecret:   terminalSecrets(),
 	}
 }
 
@@ -205,11 +208,28 @@ directory stays as it is in Play Console.`,
 		&cobra.Command{
 			Use:   "check",
 			Short: "Report what is in place and what a setup would create, and change nothing",
-			Long: `Report what is in place for every platform in appops.toml and what a setup
-would create. It changes nothing and prints resource names and IDs, never a
+			Long: `Report what is in place for every platform and secret in appops.toml and what
+a setup would create. It changes nothing and prints resource names and IDs, never a
 secret value. It exits 1 when something is missing.`,
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error { return d.run(cmd.Context(), true, "") },
+		},
+		&cobra.Command{
+			Use:   "setup",
+			Short: "Store the secrets the workflows need and sync them to GitHub",
+			Long: `Set up the secrets in appops.toml that are not for signing, for any project
+with a GitHub repository.
+
+Copies the ones under shared from the team's Infisical project to this
+project's folder, asks for the ones that are missing, and has Infisical send the
+folder to the repository's GitHub Actions secrets. A shared secret is asked for
+once and kept for the team. After changing one, run this in each project that
+uses it.
+
+'appops ios setup', 'appops macos setup' and 'appops android setup' do this too,
+besides setting up their platform.`,
+			Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error { return d.run(cmd.Context(), false, "") },
 		},
 		ios,
 		macos,
@@ -219,13 +239,14 @@ secret value. It exits 1 when something is missing.`,
 	return root
 }
 
-// run sets up the named platforms, or checks every platform the project has.
+// run sets up the named platforms and the workflow's secrets, or checks every
+// platform the project has.
 func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platforms ...string) error {
 	project, err := config.Load(d.Dir)
 	if err != nil {
 		return err
 	}
-	if len(platforms) == 0 {
+	if check {
 		if project.IOS != nil {
 			platforms = append(platforms, "ios")
 		}
@@ -235,9 +256,9 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 		if project.Android != nil {
 			platforms = append(platforms, "android")
 		}
-		if len(platforms) == 0 {
-			return fmt.Errorf("%s has no [ios], [macos] or [android]", config.FileName)
-		}
+	}
+	if len(platforms) == 0 && len(project.Infisical.Shared) == 0 && len(project.Infisical.Required) == 0 {
+		return fmt.Errorf("%s has nothing to set up: name secrets under shared or required in [infisical], or add [ios], [macos] or [android]", config.FileName)
 	}
 	env := d.env(project)
 	env.Check, env.ServiceAccountFile = check, serviceAccount
@@ -259,6 +280,9 @@ func (d Deps) run(ctx context.Context, check bool, serviceAccount string, platfo
 		if err != nil {
 			return err
 		}
+	}
+	if err := env.Secrets(ctx); err != nil {
+		return err
 	}
 	if err := env.Store(ctx); err != nil {
 		return err
@@ -299,6 +323,7 @@ func (d Deps) env(project *config.Project) *setup.Env {
 		Now:          d.Now,
 		PollInterval: d.PollInterval,
 		PlayURL:      d.PlayURL,
+		ReadSecret:   d.ReadSecret,
 	}
 }
 

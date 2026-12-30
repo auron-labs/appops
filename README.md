@@ -14,6 +14,9 @@ platform:
   [Infisical](https://infisical.com), and an Infisical sync that sends them to
   the repository's GitHub Actions secrets.
 
+A project that is not an app can use appops for
+[its workflows' secrets](#set-up-any-other-project) alone.
+
 In a workflow, the [appops action](#use-the-secrets-in-a-workflow) installs those
 secrets on the runner.
 
@@ -33,13 +36,15 @@ stays with your build tool.
 
 You need:
 
-- `asc` and `infisical` installed, and `infisical login` done. A self-hosted
+- `infisical` installed, and `infisical login` done. A self-hosted
   Infisical instance and several login profiles both work: appops uses the
   instance and profile the `infisical` CLI selects for the project directory.
+- `asc`, only for iOS, tvOS and macOS apps.
 - `gplay` 1.1.0 or later, only to publish a
   [store listing](#google-play-store-listing).
 - A GitHub connection in Infisical, under Organization Settings > App
-  Connections, that can reach the app's repository.
+  Connections, that can reach the app's repository. With several, appops uses the
+  one that does.
 - An Infisical project for the team, separate from any app's project. It holds
   what every app shares:
 
@@ -138,6 +143,46 @@ project (`infisical init`).
 
 `appops check` ends with `Everything is in place` and exits 0 when the setup is
 complete. It exits 1 while something is missing.
+
+## Set up any other project
+
+A command-line tool or a library has secrets too, such as a Homebrew tap's token
+or the key of the GitHub App that runs release-please. In a repository linked to
+its own Infisical project:
+
+```sh
+infisical init
+appops init
+appops setup
+```
+
+`appops init` lists the secrets that the workflows name:
+
+```toml
+[infisical]
+# Every project of the team uses these. They are kept in the team's project.
+shared = ["APP_ID", "APP_PRIVATE_KEY", "HOMEBREW_TAP_GITHUB_TOKEN"]
+# These are this project's own.
+required = ["SENTRY_DSN"]
+```
+
+It recognizes the shared secrets of
+[release-actions](https://github.com/auron-labs/release-actions); move any other
+that your projects share from `required` to `shared`. It cannot see the names
+behind `secrets: inherit`, so add those yourself.
+
+`appops setup` asks for each secret it cannot find, copies the shared ones from
+the team's project and creates the sync to GitHub. A shared secret is asked for
+once: the next project gets it without a question. Paste a private key, or type
+`@` and the path of its file.
+
+To replace a shared secret, change it in the team's Infisical project and run
+`appops setup` in each project that uses it. Every project that lists a shared
+secret holds a copy of it, so whoever can change a project's workflows can use
+it everywhere the secret works.
+
+The setup of a platform does all this as well, so an app needs no separate
+`appops setup`.
 
 ## tvOS
 
@@ -288,9 +333,9 @@ secret changes, and never deletes a secret that only GitHub holds.
 
 Edit secrets in Infisical only. A secret written to GitHub directly is
 overwritten by the next sync. When the workflow needs another secret, such as an
-error-reporting DSN, add it to the same folder in Infisical and list its name
-under `required` in `appops.toml`, so that `appops check` reports it when it is
-missing.
+error-reporting DSN, list its name under `required` in `appops.toml` and run
+`appops setup`, which asks for it. One that all your projects use goes under
+[`shared`](#set-up-any-other-project).
 
 ## Use the secrets in a workflow
 
