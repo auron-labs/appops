@@ -69,7 +69,32 @@ func New(d Deps) *cobra.Command {
 	})
 
 	ios := &cobra.Command{Use: "ios", Short: "App Store Connect and TestFlight", Args: cobra.NoArgs}
-	ios.AddCommand(&cobra.Command{
+	var buildNumber string
+	iosBuild := &cobra.Command{
+		Use:   "build",
+		Short: "Build the app and upload it to TestFlight",
+		Long: `Build the app in appops.toml, signed for the App Store, and upload it to
+TestFlight. Needs a Mac with Xcode.
+
+Builds with MyGo, or with Xcode from the workspace or project and scheme under
+[ios], and the tvOS app with the scheme under [tvos]. 'appops ios setup' has to
+have run first.
+
+The signing secrets come from the environment under their own names when
+IOS_DISTRIBUTION_P12_B64 is set, as in a GitHub Actions job, and from Infisical
+otherwise. They go in a temporary keychain and directory, which are removed
+when the run ends.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			project, err := config.Load(d.Dir)
+			if err != nil {
+				return err
+			}
+			return d.env(project).Build(cmd.Context(), buildNumber)
+		},
+	}
+	iosBuild.Flags().StringVar(&buildNumber, "build-number", "", "CFBundleVersion of the upload, higher than any before it for this version (default: minutes since 1970)")
+	ios.AddCommand(iosBuild, &cobra.Command{
 		Use:   "setup",
 		Short: "Set up TestFlight distribution and store what CI signs and uploads with",
 		Long: `Set up TestFlight distribution for the app in appops.toml.

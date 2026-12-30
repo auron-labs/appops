@@ -35,7 +35,7 @@ func Create(ctx context.Context, r run.Runner, path string) (*Keychain, error) {
 		return nil, fmt.Errorf("looking for an earlier keychain: %w", err)
 	}
 	if err := k.security(ctx, "create-keychain", "-p", k.password, path); err != nil {
-		return nil, fmt.Errorf("signing for Apple platforms needs a macOS runner: %w", err)
+		return nil, fmt.Errorf("signing for Apple platforms needs a Mac: %w", err)
 	}
 	if err := k.security(ctx, "set-keychain-settings", "-lut", "21600", path); err != nil {
 		return nil, err
@@ -46,6 +46,11 @@ func Create(ctx context.Context, r run.Runner, path string) (*Keychain, error) {
 func (k *Keychain) security(ctx context.Context, args ...string) error {
 	_, err := k.run.Run(ctx, run.Cmd{Name: "security", Args: args})
 	return err
+}
+
+// Delete removes the keychain, which also takes it off the search list.
+func (k *Keychain) Delete(ctx context.Context) error {
+	return k.security(ctx, "delete-keychain", k.Path)
 }
 
 // ImportIdentity adds a PKCS#12 file with a certificate and its private key.

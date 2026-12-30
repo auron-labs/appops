@@ -63,6 +63,7 @@ These hold for every command and every future feature.
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `macos setup` | Developer ID certificate, notarization key, secrets, sync, and for an app with a `bundle_id`: bundle IDs, capabilities, profiles |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
+| `ios build` | On a Mac, builds the iOS app with MyGo or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight |
 | `android listing` | Publishes the Play store listing's text and images from the project's files |
 | `ci install` | On a GitHub Actions runner, installs what a job signs and uploads with from the repository's secrets. The action in `action.yml` runs it |
 
@@ -99,6 +100,25 @@ tvOS is the same app as iOS: `[tvos]` shares the bundle ID and app record of
 bundle on one platform, so the app's bundle ID has two, each with its own
 entitlements and profile. The bundle ID gets the capabilities of both, and a
 change to it replaces both profiles.
+
+### iOS build
+
+`ios build` changes nothing of the setup: it needs what `ios setup` stored.
+
+- **Secrets** come from the environment, under their stored names, when
+  `IOS_DISTRIBUTION_P12_B64` is set, and from the app's Infisical folder
+  otherwise. It never mixes the two.
+- **Signing files** live for the length of the run: the certificate in a new
+  keychain, the profiles where Xcode reads them, under names of their own, and
+  the API key in a temporary directory. All are removed afterwards, also when the
+  build fails or is interrupted.
+- **Xcode** gets manual signing from an `-xcconfig` file, in which each target
+  picks its profile by its bundle ID, so that nothing in the project has to name
+  one. It runs with `-quiet`, because its full log prints the environment of
+  every script.
+- **MyGo** takes the build number and profile only from its configuration, so
+  `mygo.json` is changed while it builds and then put back.
+- The build tool never gets the signing secrets in its environment.
 
 ### macOS steps
 
@@ -238,8 +258,7 @@ session or driven browser.
 Planned, in rough order. Design the current code so these fit, but do not build
 ahead of them.
 
-- Running the build tool with the secrets under the names it expects, for a
-  release from a developer's machine.
+- `build` commands for Android and macOS.
 - Reporting what happened to an uploaded build (processing, failed, available).
 - Renewing every app of the team in one command after a new certificate.
 - Reading project settings from other build tools and from Xcode projects.
@@ -251,5 +270,5 @@ ahead of them.
 - Apps that ship on tvOS only, and development and ad hoc profiles.
 - App Store listing metadata, screenshots and review submission.
 
-Not planned: building or signing apps, and creating a Play Console app, which
-Google offers no API for unless the app is private to an organization.
+Not planned: creating a Play Console app, which Google offers no API for unless
+the app is private to an organization.

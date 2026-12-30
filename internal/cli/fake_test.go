@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -76,12 +77,21 @@ type world struct {
 	issuer     *httptest.Server // serves the certificate that issues Developer IDs
 	issuerKey  *rsa.PrivateKey
 	issuerCert *x509.Certificate
+
+	// Builds.
+	schemes map[string][]string // Xcode scheme -> bundle IDs of its targets
+	uploads []string            // "<platform> <build number>" of each TestFlight upload
+	built   string              // build number of MyGo's last .ipa
+	// buildEnv is the environment the last build tool saw.
+	buildEnv    map[string]string
+	buildBroken bool
 }
 
 type fakeKeychain struct {
 	password     string
 	unlocked     bool
 	identities   []string          // common names of certificates with a key
+	hashes       []string          // SHA-1s of those certificates
 	silent       bool              // codesign may use the keys without a prompt
 	certificates []string          // common names of certificates without a key
 	notary       map[string]string // profile -> key ID
@@ -237,6 +247,12 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		return w.security(cmd.Args)
 	case "xcrun":
 		return w.notarytool(command, flags)
+	case "xcodebuild":
+		return nil, w.xcodebuild(cmd)
+	case "plutil":
+		return w.plutil(cmd.Args)
+	case "go":
+		return nil, w.mygo(cmd)
 	case "git":
 		return []byte("git@github.com:auron-labs/omnom.git\n"), nil
 	default:
@@ -677,6 +693,14 @@ func (w *world) security(args []string) ([]byte, error) {
 		return ""
 	}
 	path := args[len(args)-1]
+	if args[0] == "cms" {
+		// A fake profile holds its ID, which is all there is to decode.
+		content, err := os.ReadFile(flag("-i"))
+		if err != nil {
+			return fail(err.Error())
+		}
+		return nil, os.WriteFile(flag("-o"), content, 0o600)
+	}
 	if args[0] == "import" {
 		path = flag("-k")
 	}
@@ -734,6 +758,7 @@ func (w *world) security(args []string) ([]byte, error) {
 			return fail("MAC verification failed during PKCS12 import (wrong password?)")
 		}
 		k.identities = append(k.identities, parsed.Subject.CommonName)
+		k.hashes = append(k.hashes, fmt.Sprintf("%X", sha1.Sum(parsed.Raw)))
 		k.silent = false
 	default:
 		w.t.Errorf("unexpected security command: %v", args)
