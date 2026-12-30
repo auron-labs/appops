@@ -3,7 +3,7 @@
 A Go CLI that sets up app releases: Apple signing and store records through the
 `asc` CLI, an Android upload keystore, Play access check and store listing, the
 secrets in Infisical, and the Infisical sync that sends them to GitHub Actions
-secrets.
+secrets. `action.yml` is a GitHub Action that installs those secrets on a runner.
 
 Read [docs/requirements.md](docs/requirements.md) before changing behaviour: it
 holds the product rules, the contracts with `asc` and Infisical, and what is
@@ -13,9 +13,10 @@ deliberately out of scope. [docs/config.md](docs/config.md) is the reference for
 ## Secrets and live services
 
 - Never run `infisical`, `asc` or `gplay`, and never run the built `appops` in a
-  way that reaches them (`doctor`, `check`, `ios setup`, `android setup`,
-  `android listing`). They act on the user's real Apple team and Play account,
-  and on Infisical projects that hold production secrets. The user runs those. `appops --help`, `--version` and `init` are safe.
+  way that reaches them (`doctor`, `check`, `ios setup`, `macos setup`,
+  `android setup`, `android listing`). They act on the user's real Apple team
+  and Play account, and on Infisical projects that hold production secrets. The
+  user runs those. `appops --help`, `--version` and `init` are safe.
 - Never ask for a secret value, and never write one to output, an error, a log
   or a test fixture. Output names resources and secrets; it does not show values.
 - Verify behaviour with the tests, which use a fake Apple, Infisical and Google
@@ -41,13 +42,15 @@ Conventional Commits: release-please reads them to cut releases.
 | `cmd/appops` | Entrypoint: signals, exit codes, Sentry |
 | `internal/cli` | The command tree, `init`, `doctor`, and the tests |
 | `internal/config` | `appops.toml`, the user's file, defaults and validation |
-| `internal/setup` | The steps: `ios.go`, `android.go`, `listing.go`, and the shared secret storage and GitHub sync in `setup.go` |
+| `internal/setup` | The steps: `ios.go`, `macos.go`, `android.go`, `listing.go`, what the Apple platforms share in `apple.go`, the secret storage and GitHub sync in `setup.go`, and `install.go` for a runner |
 | `internal/asc` | One typed method per `asc` command used |
 | `internal/gplay` | One typed method per `gplay` command used |
+| `internal/keychain` | The macOS tools that hold certificates and notary credentials |
 | `internal/infisical` | The `infisical` CLI for secrets, its REST API for syncs |
 | `internal/android` | Keystore generation and the Play access check |
 | `internal/run` | Running external tools; the seam the tests replace |
 | `internal/report` | The `found` / `missing` / `done` lines and the missing count |
+| `action.yml` | The GitHub Action: downloads the release it belongs to and runs `appops ci install` |
 
 ## How the code is shaped
 
@@ -79,8 +82,8 @@ and a check changes nothing.
 ## Conventions
 
 - The names of stored secrets, the settings in `appops.toml`, the commands and
-  their exit codes are a public contract: workflows and other repositories read
-  them. Renaming one is a breaking change.
+  their exit codes, and the action's inputs and outputs are a public contract:
+  workflows and other repositories read them. Renaming one is a breaking change.
 - No state on disk. What must outlive a run lives in Infisical; signing files
   exist only in a temporary directory for the length of a run.
 - Keep dependencies few. The standard library covers HTTP and crypto here.

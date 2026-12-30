@@ -48,6 +48,12 @@ name = {{quote .Name}}
 # [tvos]
 # entitlements = "tvos/App.entitlements"
 
+# The app as a Mac download, signed with a Developer ID and notarized. It needs a
+# bundle_id only for a provisioning profile, to use a capability such as push.
+# [macos]
+# bundle_id = {{quote .IOS}}
+# entitlements = "macos/App.entitlements"
+
 [android]
 package = {{quote .Android}}
 # The store listing's text and screenshots, for 'appops android listing'.

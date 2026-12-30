@@ -52,6 +52,8 @@ linters:
       excludes:
         # A CLI that reads the user's own project files by path.
         - G304
+        # The same for the directories a GitHub Actions runner names.
+        - G703
     wrapcheck:
       # The internal packages already phrase their errors for the user; only
       # errors from outside the module need wrapping.

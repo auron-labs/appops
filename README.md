@@ -6,10 +6,16 @@ platform:
 - **iOS and tvOS:** bundle IDs, capabilities, App Groups, the distribution
   certificate, App Store provisioning profiles, the app record and a TestFlight
   group.
+- **macOS:** the Developer ID certificate, the API key that notarizes, and
+  Developer ID provisioning profiles for the apps that need them.
 - **Android:** an upload keystore, a check that your Play service account can
   release the app, and the store listing's text and images.
-- **Both:** the signing secrets stored in [Infisical](https://infisical.com), and
-  an Infisical sync that sends them to the repository's GitHub Actions secrets.
+- **All of them:** the signing secrets stored in
+  [Infisical](https://infisical.com), and an Infisical sync that sends them to
+  the repository's GitHub Actions secrets.
+
+In a workflow, the [appops action](#use-the-secrets-in-a-workflow) installs those
+secrets on the runner.
 
 Every step looks for its resource before creating it, so running a command again
 changes nothing that is already in place. The same command renews a certificate
@@ -40,7 +46,7 @@ You need:
   | `ASC_KEY_ID`, `ASC_ISSUER_ID` | A team App Store Connect API key with the Admin role (Users and Access > Integrations) |
   | `ASC_KEY_CONTENTS` | That key's `.p8` file, base64 |
 
-  appops adds the distribution certificate and the Play service account to it.
+  appops adds the signing certificates and the Play service account to it.
 
 Tell appops where the team's project is, once per machine, in
 `~/.config/appops/config.toml`:
@@ -111,12 +117,15 @@ project (`infisical init`).
 
    ```sh
    appops ios setup
+   appops macos setup
    appops android setup
    ```
 
    The first iOS run for an app signs in with your Apple Account and prompts for
    its password and two-factor code, because Apple's API can neither create an
    app record nor assign an App Group.
+
+   The first macOS run on a team needs its Account Holder: see [macOS](#macos).
 
    The first Android run on a team needs the Play service account's JSON key,
    which appops then keeps in the team's project:
@@ -140,6 +149,35 @@ needs a `[tvos]` table in `appops.toml`:
 `appops ios setup` then adds the tvOS platform to the app record and makes the
 tvOS profiles. It does not set up an app that ships on tvOS only. See the
 [configuration reference](docs/config.md#tvos).
+
+## macOS
+
+An app that people download, such as from GitHub Releases, needs a `[macos]`
+table in `appops.toml`:
+
+```toml
+[macos]
+```
+
+`appops macos setup` then stores the team's Developer ID certificate and the API
+key that notarizes. Apple lets only the team's Account Holder create a Developer
+ID certificate, and only by hand, so the first run on a team stops halfway:
+
+1. appops makes a private key, keeps it in the team's Infisical project, and
+   prints the path of a certificate request.
+2. The Account Holder uploads the request on the page that appops opens.
+3. The next `appops macos setup` fetches the certificate and stores it for every
+   app of the team.
+
+A team that has a Developer ID certificate already can use it: export it with its
+private key as a `.p12` file, and add it to the team's Infisical project as
+`MACOS_DEVELOPER_ID_P12_B64` (the file, base64) and
+`MACOS_DEVELOPER_ID_P12_PASSWORD` before the first run.
+
+appops does not set up the Mac App Store, or the Developer ID Installer
+certificate that signs `.pkg` files. An app that uses a capability such as push
+notifications needs more settings: see the
+[configuration reference](docs/config.md#macos).
 
 ## Google Play store listing
 
@@ -175,13 +213,16 @@ secret changes, and never deletes a secret that only GitHub holds.
 | `ASC_KEY_ID`, `ASC_ISSUER_ID` | The API key's identifiers |
 | `ASC_PRIVATE_KEY_B64` | The API key's `.p8` file, base64 |
 | `ASC_APP_ID` | The app record's ID |
-| `APPLE_TEAM_ID` | The team ID in the provisioning profile |
+| `APPLE_TEAM_ID` | The Apple team's ID |
 | `IOS_BUNDLE_ID` | The app's bundle identifier |
 | `IOS_DISTRIBUTION_P12_B64`, `IOS_DISTRIBUTION_P12_PASSWORD` | The distribution certificate with its private key, base64, and its password |
 | `IOS_PROVISIONING_PROFILE_B64` | The app's App Store provisioning profile, base64 |
 | `IOS_<NAME>_PROVISIONING_PROFILE_B64` | Each extension's profile. `<NAME>` is the last part of its bundle ID in capitals |
 | `TVOS_PROVISIONING_PROFILE_B64` | The app's tvOS App Store provisioning profile, base64 |
 | `TVOS_<NAME>_PROVISIONING_PROFILE_B64` | Each tvOS extension's profile |
+| `MACOS_DEVELOPER_ID_P12_B64`, `MACOS_DEVELOPER_ID_P12_PASSWORD` | The Developer ID certificate with its private key, base64, and its password |
+| `MACOS_PROVISIONING_PROFILE_B64` | The app's Developer ID provisioning profile, base64, when `[macos]` has a `bundle_id` |
+| `MACOS_<NAME>_PROVISIONING_PROFILE_B64` | Each macOS extension's profile |
 | `ANDROID_KEYSTORE_B64` | The upload keystore (JKS), base64 |
 | `ANDROID_KEYSTORE_PASSWORD` | The password of the keystore and of the key in it |
 | `ANDROID_KEY_ALIAS` | The alias of the upload key |
@@ -193,12 +234,67 @@ error-reporting DSN, add it to the same folder in Infisical and list its name
 under `required` in `appops.toml`, so that `appops check` reports it when it is
 missing.
 
+## Use the secrets in a workflow
+
+The appops action installs what a job signs and uploads with, from the secrets
+above. Pass it the ones its platform needs under `env`, with their own names:
+
+```yaml
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: auron-labs/appops@<release>
+        id: signing
+        with:
+          platform: macos
+        env:
+          MACOS_DEVELOPER_ID_P12_B64: ${{ secrets.MACOS_DEVELOPER_ID_P12_B64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+      # Build Example.app here.
+      - name: Sign and notarize
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          IDENTITY: ${{ steps.signing.outputs.developer-id-identity }}
+        run: |
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" Example.app
+          ditto -c -k --keepParent Example.app Example.zip
+          xcrun notarytool submit Example.zip --keychain-profile notary --keychain "$KEYCHAIN" --wait
+          xcrun stapler staple Example.app
+```
+
+Pin the action to a release's tag or commit: it runs the appops of that release.
+It needs `appops.toml` in the checkout, and stops with the names of the secrets
+that are not set.
+
+| `platform` | Runner | Secrets | Outputs |
+| --- | --- | --- | --- |
+| `ios` | macOS | `IOS_DISTRIBUTION_P12_B64`, `IOS_DISTRIBUTION_P12_PASSWORD`, the `IOS_` profiles, and to upload `ASC_KEY_ID` and `ASC_PRIVATE_KEY_B64` | `keychain`, `distribution-identity`, `ios-profile`, `asc-key` |
+| `tvos` | macOS | As for `ios`, with the `TVOS_` profiles | `keychain`, `distribution-identity`, `tvos-profile`, `asc-key` |
+| `macos` | macOS | `MACOS_DEVELOPER_ID_P12_B64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64`, and the `MACOS_` profiles when `[macos]` has a `bundle_id` | `keychain`, `developer-id-identity`, `notary-profile`, `macos-profile`, `asc-key` |
+| `android` | macOS or Linux | `ANDROID_KEYSTORE_B64`, and to upload `PLAY_SERVICE_ACCOUNT_B64` | `keystore`, `play-service-account` |
+
+- The certificates are in a new keychain that `codesign` and Xcode search, and
+  the profiles are where Xcode looks for them. The other outputs are paths of
+  files, except the names in the two `identity` outputs and `notary-profile`.
+- A job that builds several platforms lists them in one step, as
+  `platform: ios tvos`. A second step replaces the keychain of the first.
+- When `appops.toml` is not in the root of the repository, set
+  `working-directory` to its directory.
+- The keystore's password and alias, and `ASC_ISSUER_ID` for an iOS upload, go
+  from the secrets straight to the step that uses them.
+
 ## Things to know
 
-- **One certificate for the team.** Every app signs with the same distribution
-  certificate. When a run has to create a new one, because the old one expired
-  or was revoked, run `appops ios setup` in the team's other apps too: each then
-  stores the new certificate with profiles made for it.
+- **One certificate for the team.** Every iOS and tvOS app signs with the same
+  distribution certificate. When a run has to create a new one, because the old
+  one expired or was revoked, run `appops ios setup` in the team's other apps
+  too: each then stores the new certificate with profiles made for it. The same
+  goes for the Developer ID certificate and `appops macos setup`.
 - **An app that already has an upload key.** Put its keystore in the app's
   folder in Infisical yourself, as the three `ANDROID_` secrets above. appops
   never replaces a keystore that is stored, because Google Play ties the app to

@@ -36,10 +36,11 @@ These hold for every command and every future feature.
    secrets. A user must be able to paste any output into a chat or an issue.
 6. **No state on the machine.** What outlives a run is in Infisical. A setup
    started on one machine can be continued or renewed on another.
-7. **One distribution certificate per Apple team.** Apple allows a team only a
-   few. The team's Infisical project holds the canonical copy; each app's folder
-   gets a copy for its workflow. A certificate that exists only on the account
-   is never used, because its private key is not available.
+7. **One distribution certificate and one Developer ID per Apple team.** Apple
+   allows a team only a few. The team's Infisical project holds the canonical
+   copy; each app's folder gets a copy for its workflow. A certificate that
+   exists only on the account is never used, because its private key is not
+   available.
 8. **Never replace an Android upload keystore that is stored.** Google Play ties
    an app to its upload key.
 9. **Multiplatform.** Everything except building and installing signing material
@@ -60,8 +61,10 @@ These hold for every command and every future feature.
 | `doctor` | Checks the tools, the Infisical login and instance, the app's project, the GitHub connection and the team's project |
 | `check` | Runs every configured platform's steps without changing anything |
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
+| `macos setup` | Developer ID certificate, notarization key, secrets, sync, and for an app with a `bundle_id`: bundle IDs, capabilities, profiles |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
 | `android listing` | Publishes the Play store listing's text and images from the project's files |
+| `ci install` | On a GitHub Actions runner, installs what a job signs and uploads with from the repository's secrets. The action in `action.yml` runs it |
 
 ### iOS steps, in order
 
@@ -97,6 +100,29 @@ bundle on one platform, so the app's bundle ID has two, each with its own
 entitlements and profile. The bundle ID gets the capabilities of both, and a
 change to it replaces both profiles.
 
+### macOS steps
+
+For an app that people download, signed with a Developer ID and notarized. Most
+need no provisioning profile, so everything about bundle IDs is skipped unless
+`bundle_id` is set.
+
+1. **Bundle IDs and capabilities**, as for iOS. App Groups are left out.
+2. **Developer ID certificate**: the team's copy, then the app's own copy, by the
+   rules for the distribution certificate. No API key can create one, only the
+   Account Holder in the developer portal, so a setup that finds none:
+   1. makes a private key and stores it in the team's project before anything
+      leaves the machine;
+   2. writes a certificate signing request to the temporary directory, which
+      outlives the run and holds nothing secret, opens the portal and lists the
+      steps there;
+   3. on a later run, on any machine, recognizes the certificate on the account
+      by that key and stores both as a PKCS#12 file.
+
+   The key is kept until a certificate for it is stored, however often the setup
+   runs, because the request may be uploaded already. A replacement for a revoked
+   or expired certificate gets a new key.
+3. **Developer ID profiles**, one per target, by the rules for App Store profiles.
+
 ### Android steps
 
 1. **Upload keystore**: kept if the app's folder has one, else a new JKS with an
@@ -131,12 +157,32 @@ includes it when `listing` is set.
 - **Workflow secrets**: names under `infisical.required` are reported when the
   folder lacks them.
 
+### On a runner
+
+`ci install` takes the secrets from its environment, under the names they are
+stored with, and reaches neither Infisical nor the stores. Notarytool checks the
+API key with Apple when it stores the credentials.
+
+- It refuses to run outside GitHub Actions, where it would change the keychains
+  of somebody's own Mac.
+- It names every missing secret at once, before it changes anything.
+- Certificates go in a new keychain in the runner's temporary directory, ahead of
+  the existing ones in the search list. A keychain that an earlier job left is
+  replaced, for runners that keep their disk.
+- Files go in the same temporary directory, which the runner empties. Profiles go
+  in both directories that versions of Xcode read.
+- It hands paths and names to the job as step outputs, never a secret. The
+  outputs are not tied to a build tool.
+- The action downloads the release named in `.release-please-manifest.json`, so
+  that pinning the action pins the tool.
+
 ## Contracts
 
 ### Stable for users
 
 The commands, their exit codes (0 complete, 1 failed or something missing, 130
-interrupted), the settings in `appops.toml` and the names of stored secrets.
+interrupted), the settings in `appops.toml`, the names of stored secrets and the
+action's inputs and outputs.
 Workflows in other repositories read those secret names. The list is in the
 README.
 
@@ -146,6 +192,8 @@ README.
 | --- | --- |
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENTS` | The user |
 | `IOS_DISTRIBUTION_P12_B64`, `IOS_DISTRIBUTION_P12_PASSWORD` | `ios setup` |
+| `MACOS_DEVELOPER_ID_P12_B64`, `MACOS_DEVELOPER_ID_P12_PASSWORD` | `macos setup`, or the user for a certificate the team already has |
+| `MACOS_DEVELOPER_ID_KEY_B64` | `macos setup`: the private key of the last certificate request. Apps do not get it |
 | `PLAY_SERVICE_ACCOUNT_B64` | `android setup --service-account` |
 
 ### `asc`
@@ -190,14 +238,17 @@ session or driven browser.
 Planned, in rough order. Design the current code so these fit, but do not build
 ahead of them.
 
-- A GitHub Action, and a command that installs the certificate and profiles on a
-  macOS runner in place of each workflow's own keychain script.
 - Running the build tool with the secrets under the names it expects, for a
   release from a developer's machine.
 - Reporting what happened to an uploaded build (processing, failed, available).
 - Renewing every app of the team in one command after a new certificate.
 - Reading project settings from other build tools and from Xcode projects.
-- macOS, apps that ship on tvOS only, and profile types other than App Store.
+- Windows signing. Public certificate authorities no longer issue certificates
+  with an exportable key, so it needs a signing service such as Azure Artifact
+  Signing.
+- The Mac App Store, Developer ID Installer certificates for `.pkg` files, and
+  App Groups on macOS.
+- Apps that ship on tvOS only, and development and ad hoc profiles.
 - App Store listing metadata, screenshots and review submission.
 
 Not planned: building or signing apps, and creating a Play Console app, which

@@ -30,6 +30,7 @@ type Project struct {
 	GitHub    GitHub   `toml:"github"`
 	IOS       *IOS     `toml:"ios"`
 	TVOS      *TVOS    `toml:"tvos"`
+	MacOS     *MacOS   `toml:"macos"`
 	Android   *Android `toml:"android"`
 }
 
@@ -91,6 +92,16 @@ type TVOS struct {
 	Extensions   []Target `toml:"extension"`
 }
 
+// MacOS is an app that Mac users download from outside the Mac App Store,
+// signed with a Developer ID and notarized. Its bundle ID is empty for an app
+// that needs no provisioning profile.
+type MacOS struct {
+	Target
+	// Name is the name of new bundle IDs. Empty means the one in [ios].
+	Name       string   `toml:"name"`
+	Extensions []Target `toml:"extension"`
+}
+
 // Target is one signed bundle: the app or one of its extensions.
 type Target struct {
 	BundleID string `toml:"bundle_id"`
@@ -103,25 +114,42 @@ type Target struct {
 	Secret string `toml:"secret"`
 }
 
+// Platform is an Apple platform, by the name of its table in appops.toml.
+type Platform string
+
+// The Apple platforms an app can ship on.
+const (
+	PlatformIOS   Platform = "ios"
+	PlatformTVOS  Platform = "tvos"
+	PlatformMacOS Platform = "macos"
+)
+
 // Signed is a target as one platform signs it, with a profile of its own.
 type Signed struct {
 	Target
-	TVOS bool
+	Platform Platform
 }
 
-// Targets lists the iOS app and its extensions, then the tvOS ones. It needs
-// [ios].
-func (p *Project) Targets() []Signed {
-	targets := []Signed{{Target: p.IOS.Target}}
-	for _, ext := range p.IOS.Extensions {
-		targets = append(targets, Signed{Target: ext})
+// Targets lists what needs a provisioning profile on a platform, the app
+// first.
+func (p *Project) Targets(platform Platform) []Signed {
+	var app Target
+	var extensions []Target
+	switch {
+	case platform == PlatformIOS && p.IOS != nil:
+		app, extensions = p.IOS.Target, p.IOS.Extensions
+	case platform == PlatformTVOS && p.IOS != nil && p.TVOS != nil:
+		tv := p.TVOS
+		app = Target{BundleID: p.IOS.BundleID, Entitlements: tv.Entitlements, Capabilities: tv.Capabilities, Secret: tv.Secret}
+		extensions = tv.Extensions
+	case platform == PlatformMacOS && p.MacOS != nil && p.MacOS.BundleID != "":
+		app, extensions = p.MacOS.Target, p.MacOS.Extensions
+	default:
+		return nil
 	}
-	if tv := p.TVOS; tv != nil {
-		app := Target{BundleID: p.IOS.BundleID, Entitlements: tv.Entitlements, Capabilities: tv.Capabilities, Secret: tv.Secret}
-		targets = append(targets, Signed{Target: app, TVOS: true})
-		for _, ext := range tv.Extensions {
-			targets = append(targets, Signed{Target: ext, TVOS: true})
-		}
+	targets := []Signed{{Target: app, Platform: platform}}
+	for _, ext := range extensions {
+		targets = append(targets, Signed{Target: ext, Platform: platform})
 	}
 	return targets
 }
@@ -194,6 +222,16 @@ func Load(dir string) (*Project, error) {
 		for i := range p.TVOS.Extensions {
 			ext := &p.TVOS.Extensions[i]
 			ext.Secret = orDefault(ext.Secret, extensionSecret("TVOS", ext.BundleID))
+		}
+	}
+	if p.MacOS != nil {
+		if p.IOS != nil {
+			p.MacOS.Name = orDefault(p.MacOS.Name, p.IOS.Name)
+		}
+		p.MacOS.Secret = orDefault(p.MacOS.Secret, "MACOS_PROVISIONING_PROFILE_B64")
+		for i := range p.MacOS.Extensions {
+			ext := &p.MacOS.Extensions[i]
+			ext.Secret = orDefault(ext.Secret, extensionSecret("MACOS", ext.BundleID))
 		}
 	}
 	return &p, p.validate()
@@ -271,21 +309,29 @@ func (p *Project) validate() error {
 	if p.TVOS != nil && p.IOS == nil {
 		return fail("[tvos] is the tvOS build of the app in [ios]: add [ios]")
 	}
-	if p.IOS != nil {
-		if p.IOS.BundleID == "" || p.IOS.Name == "" {
-			return fail("[ios] needs bundle_id and name")
+	if p.IOS != nil && (p.IOS.BundleID == "" || p.IOS.Name == "") {
+		return fail("[ios] needs bundle_id and name")
+	}
+	if m := p.MacOS; m != nil {
+		if m.BundleID == "" && (m.Entitlements != "" || len(m.Capabilities) > 0 || len(m.Extensions) > 0) {
+			return fail("[macos] needs bundle_id for its entitlements, capabilities or extensions")
 		}
-		// A bundle ID may be signed once on each platform.
-		type signing struct {
-			bundleID string
-			tvos     bool
+		if m.BundleID != "" && m.Name == "" {
+			return fail("[macos] needs name with bundle_id")
 		}
-		seenID, seenSecret := map[signing]bool{}, map[string]bool{}
-		for _, target := range p.Targets() {
+	}
+	// A bundle ID may be signed once on each platform.
+	type signing struct {
+		bundleID string
+		platform Platform
+	}
+	seenID, seenSecret := map[signing]bool{}, map[string]bool{}
+	for _, platform := range []Platform{PlatformIOS, PlatformTVOS, PlatformMacOS} {
+		for _, target := range p.Targets(platform) {
 			if target.BundleID == "" {
-				return fail("every [[ios.extension]] and [[tvos.extension]] needs bundle_id")
+				return fail("every [[%s.extension]] needs bundle_id", platform)
 			}
-			id := signing{target.BundleID, target.TVOS}
+			id := signing{target.BundleID, platform}
 			if seenID[id] {
 				return fail("bundle ID %s is listed twice", target.BundleID)
 			}

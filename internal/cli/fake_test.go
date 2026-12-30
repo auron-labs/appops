@@ -69,6 +69,22 @@ type world struct {
 	manualReview bool
 
 	opened []string // pages opened in the browser
+
+	// The Mac that a job runs on.
+	keychains  map[string]*fakeKeychain // path -> keychain
+	searchList []string
+	issuer     *httptest.Server // serves the certificate that issues Developer IDs
+	issuerKey  *rsa.PrivateKey
+	issuerCert *x509.Certificate
+}
+
+type fakeKeychain struct {
+	password     string
+	unlocked     bool
+	identities   []string          // common names of certificates with a key
+	silent       bool              // codesign may use the keys without a prompt
+	certificates []string          // common names of certificates without a key
+	notary       map[string]string // profile -> key ID
 }
 
 type storeListing struct {
@@ -90,6 +106,7 @@ func cloneListings(from map[string]*storeListing) map[string]*storeListing {
 
 type certificate struct {
 	id      string
+	kind    string
 	der     []byte
 	expires time.Time
 }
@@ -126,6 +143,8 @@ func newWorld(t *testing.T) *world {
 		connections: []map[string]string{{"id": "conn-1", "name": "github"}},
 		playStatus:  http.StatusOK,
 		listings:    map[string]*storeListing{},
+		keychains:   map[string]*fakeKeychain{},
+		searchList:  []string{"/Users/runner/Library/Keychains/login.keychain-db"},
 	}
 
 	api := http.NewServeMux()
@@ -214,6 +233,10 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 	case "xdg-open", "open", "rundll32":
 		w.opened = append(w.opened, cmd.Args[len(cmd.Args)-1])
 		return nil, nil
+	case "security":
+		return w.security(cmd.Args)
+	case "xcrun":
+		return w.notarytool(command, flags)
 	case "git":
 		return []byte("git@github.com:auron-labs/omnom.git\n"), nil
 	default:
@@ -267,6 +290,9 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 		}
 		return data(found...), nil
 	case "bundle-ids create":
+		if f["platform"] != "IOS" && f["platform"] != "UNIVERSAL" {
+			return nil, errors.New("not a bundle ID platform for this app")
+		}
 		id := fmt.Sprintf("BUNDLE%d", len(w.bundleIDs)+1)
 		w.bundleIDs[f["identifier"]] = id
 		change("register %s", f["identifier"])
@@ -339,13 +365,20 @@ func (w *world) asc(command string, f map[string]string, cmd run.Cmd) (any, erro
 	case "certificates list":
 		var found []object
 		for _, c := range w.certificates {
+			if kind := f["certificate-type"]; kind != "" && kind != c.kind {
+				continue
+			}
 			found = append(found, resource(c.id, object{
+				"certificateType":    c.kind,
 				"certificateContent": base64.StdEncoding.EncodeToString(c.der),
 				"expirationDate":     c.expires.Format("2006-01-02T15:04:05.000-07:00"),
 			}))
 		}
 		return data(found...), nil
 	case "certificates create":
+		if f["certificate-type"] != "DISTRIBUTION" {
+			return nil, errors.New("this operation can only be performed by the Account Holder")
+		}
 		key, c := w.newCertificate()
 		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 		if err := os.WriteFile(f["key-out"], keyPEM, 0o600); err != nil {
@@ -579,9 +612,146 @@ func (w *world) newCertificate() (*rsa.PrivateKey, *certificate) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	c := &certificate{id: fmt.Sprintf("CERT%d", len(w.certificates)+1), der: der, expires: template.NotAfter}
+	c := &certificate{id: fmt.Sprintf("CERT%d", len(w.certificates)+1), kind: "DISTRIBUTION", der: der, expires: template.NotAfter}
 	w.certificates = append(w.certificates, c)
 	return key, c
+}
+
+// issueDeveloperID is the Account Holder uploading a certificate request in the
+// developer portal.
+func (w *world) issueDeveloperID(csrPath string) *certificate {
+	w.t.Helper()
+	content, err := os.ReadFile(csrPath)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	block, _ := pem.Decode(content)
+	if block == nil {
+		w.t.Fatalf("%s is not PEM", csrPath)
+	}
+	request, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if w.issuer == nil {
+		w.issuerKey, err = rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		ca := &x509.Certificate{
+			SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Developer ID Certification Authority"},
+			NotAfter: time.Now().AddDate(5, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, ca, ca, &w.issuerKey.PublicKey, w.issuerKey)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		w.issuerCert, _ = x509.ParseCertificate(der)
+		w.issuer = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _, _ = rw.Write(der) }))
+		w.t.Cleanup(w.issuer.Close)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(int64(len(w.certificates) + 100)),
+		Subject:               pkix.Name{CommonName: "Developer ID Application: Example (TEAM123)", OrganizationalUnit: []string{"TEAM123"}},
+		NotAfter:              time.Now().AddDate(5, 0, 0),
+		IssuingCertificateURL: []string{w.issuer.URL},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, w.issuerCert, request.PublicKey, w.issuerKey)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	c := &certificate{id: fmt.Sprintf("DEVID%d", len(w.certificates)+1), kind: "DEVELOPER_ID_APPLICATION_G2", der: der, expires: template.NotAfter}
+	w.certificates = append(w.certificates, c)
+	return c
+}
+
+// security acts on the keychains of the Mac.
+func (w *world) security(args []string) ([]byte, error) {
+	fail := func(message string) ([]byte, error) {
+		return nil, &run.Error{Name: "security", Args: args, Stderr: message, Err: errors.New(message)}
+	}
+	flag := func(name string) string {
+		if i := slices.Index(args, name); i >= 0 && i+1 < len(args) {
+			return args[i+1]
+		}
+		return ""
+	}
+	path := args[len(args)-1]
+	if args[0] == "import" {
+		path = flag("-k")
+	}
+	if args[0] == "list-keychains" {
+		if i := slices.Index(args, "-s"); i >= 0 {
+			w.searchList = slices.Clone(args[i+1:])
+			return nil, nil
+		}
+		var out strings.Builder
+		for _, entry := range w.searchList {
+			fmt.Fprintf(&out, "    %q\n", entry)
+		}
+		return []byte(out.String()), nil
+	}
+	if args[0] == "create-keychain" {
+		if w.keychains[path] != nil {
+			return fail("A keychain with the same name already exists.")
+		}
+		w.keychains[path] = &fakeKeychain{password: flag("-p"), notary: map[string]string{}}
+		return nil, os.WriteFile(path, nil, 0o600)
+	}
+	k := w.keychains[path]
+	if k == nil {
+		return fail("The specified keychain could not be found.")
+	}
+	switch args[0] {
+	case "delete-keychain":
+		delete(w.keychains, path)
+		w.searchList = slices.DeleteFunc(w.searchList, func(entry string) bool { return entry == path })
+		return nil, os.Remove(path)
+	case "set-keychain-settings":
+		return nil, nil
+	case "unlock-keychain":
+		k.unlocked = flag("-p") == k.password
+	case "set-key-partition-list":
+		if flag("-k") != k.password {
+			return fail("The user name or passphrase you entered is not correct.")
+		}
+		k.silent = true
+	case "import":
+		content, err := os.ReadFile(args[1])
+		if err != nil {
+			return fail(err.Error())
+		}
+		if flag("-f") != "pkcs12" {
+			parsed, err := x509.ParseCertificate(content)
+			if err != nil {
+				return fail("Unknown format in import.")
+			}
+			k.certificates = append(k.certificates, parsed.Subject.CommonName)
+			return nil, nil
+		}
+		_, parsed, _, err := pkcs12.DecodeChain(content, flag("-P"))
+		if err != nil {
+			return fail("MAC verification failed during PKCS12 import (wrong password?)")
+		}
+		k.identities = append(k.identities, parsed.Subject.CommonName)
+		k.silent = false
+	default:
+		w.t.Errorf("unexpected security command: %v", args)
+		return fail("unknown command")
+	}
+	return nil, nil
+}
+
+func (w *world) notarytool(command string, f map[string]string) ([]byte, error) {
+	profile, ok := strings.CutPrefix(command, "notarytool store-credentials ")
+	key, err := os.ReadFile(f["key"])
+	k := w.keychains[f["keychain"]]
+	if !ok || err != nil || k == nil || !strings.Contains(string(key), "PRIVATE KEY") || f["issuer"] == "" {
+		w.t.Errorf("unexpected xcrun command: %s %v", command, f)
+		return nil, errors.New("invalid credentials")
+	}
+	k.notary[profile] = f["key-id"]
+	return nil, nil
 }
 
 func (w *world) infisical(command string, f map[string]string) ([]byte, error) {

@@ -2,17 +2,20 @@ package cli_test
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pavlo-v-chernykh/keystore-go/v4"
+	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/auron-labs/appops/internal/cli"
 )
@@ -360,6 +363,267 @@ func TestSetupRestartsAFailedSyncAndNamesMissingWorkflowSecrets(t *testing.T) {
 	}
 }
 
+// macApp is a Mac download that needs no provisioning profile.
+const macApp = "[team.infisical]\nproject_id = \"team-project\"\n\n[macos]\n"
+
+var requestPath = regexp.MustCompile(`Upload the request (\S+)`)
+
+// requestDeveloperID runs the setup of a team without a Developer ID and
+// returns the certificate request it leaves for the Account Holder.
+func requestDeveloperID(t *testing.T, w *world, dir string) string {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	out, err := appops(w, dir, "macos", "setup")
+	found := requestPath.FindStringSubmatch(out)
+	if !errors.Is(err, cli.ErrMissing) || found == nil {
+		t.Fatalf("want a certificate request to upload, got %v\n%s", err, out)
+	}
+	if key := w.folders["team-project|prod|/"]["MACOS_DEVELOPER_ID_KEY_B64"]; key == "" || strings.Contains(out, key) {
+		t.Fatalf("the private key was not stored, or was printed:\n%s", out)
+	}
+	return found[1]
+}
+
+func TestMacOSSetupFinishesOnceTheAccountHolderHasACertificate(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, macApp)
+	team := w.folders["team-project|prod|/"]
+
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "missing a Developer ID certificate") {
+		t.Fatalf("check without a certificate: %v\n%s", err, out)
+	}
+	if w.writes != 0 || len(w.opened) != 0 {
+		t.Errorf("check made %d writes and opened %v", w.writes, w.opened)
+	}
+
+	first := requestDeveloperID(t, w, dir)
+	key := team["MACOS_DEVELOPER_ID_KEY_B64"]
+	if len(w.opened) != 1 || !strings.HasPrefix(w.opened[0], "https://developer.apple.com/") {
+		t.Errorf("want the developer portal opened once, got %v", w.opened)
+	}
+	requestDeveloperID(t, w, dir)
+	if team["MACOS_DEVELOPER_ID_KEY_B64"] != key {
+		t.Error("a second run replaced the key of a request that may be uploaded already")
+	}
+
+	issued := w.issueDeveloperID(first)
+	writes := w.writes
+	out, err = appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "missing certificate "+issued.id) || w.writes != writes {
+		t.Errorf("check once the certificate is issued: %v, %d writes\n%s", err, w.writes-writes, out)
+	}
+	if out, err := appops(w, dir, "macos", "setup"); err != nil {
+		t.Fatalf("macos setup once the certificate is issued: %v\n%s", err, out)
+	}
+
+	stored := w.folders["app-project|prod|/release"]
+	p12, _ := base64.StdEncoding.DecodeString(stored["MACOS_DEVELOPER_ID_P12_B64"])
+	private, certificate, _, err := pkcs12.DecodeChain(p12, stored["MACOS_DEVELOPER_ID_P12_PASSWORD"])
+	if err != nil {
+		t.Fatalf("the stored certificate does not open with its stored password: %v", err)
+	}
+	if !bytes.Equal(certificate.Raw, issued.der) || !private.(*rsa.PrivateKey).PublicKey.Equal(certificate.PublicKey) {
+		t.Error("the stored certificate is not the issued one with its own key")
+	}
+	if team["MACOS_DEVELOPER_ID_P12_B64"] != stored["MACOS_DEVELOPER_ID_P12_B64"] {
+		t.Error("the team's project does not hold the certificate the app stores")
+	}
+	if stored["APPLE_TEAM_ID"] != "TEAM123" || stored["ASC_PRIVATE_KEY_B64"] == "" || stored["ASC_KEY_ID"] == "" || stored["ASC_ISSUER_ID"] == "" {
+		t.Errorf("the secrets that notarize are not stored: team %q", stored["APPLE_TEAM_ID"])
+	}
+	if len(w.changes) != 0 {
+		t.Errorf("an app without a bundle_id changed something at Apple: %v", w.changes)
+	}
+
+	writes = w.writes
+	if out, err := appops(w, dir, "macos", "setup"); err != nil || w.writes != writes || len(w.opened) != 2 {
+		t.Errorf("the second run changed something: %v, %d writes, opened %v\n%s", err, w.writes-writes, w.opened, out)
+	}
+	if out, err := appops(w, dir, "check"); err != nil {
+		t.Errorf("check after setup: %v\n%s", err, out)
+	}
+
+	// The key of a revoked certificate must not end up in the next one.
+	w.certificates = nil
+	requestDeveloperID(t, w, dir)
+	if team["MACOS_DEVELOPER_ID_KEY_B64"] == key {
+		t.Error("the key of a revoked certificate was requested again")
+	}
+}
+
+func TestMacOSProfilesShareABundleIDWithIOS(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+`
+[macos]
+bundle_id = "com.auronlabs.omnom"
+entitlements = "Mac.entitlements"
+
+[[macos.extension]]
+bundle_id = "com.auronlabs.omnom.filter"
+capabilities = ["NETWORK_EXTENSIONS"]
+`)
+	writeFiles(t, dir, map[string]string{"Mac.entitlements": "ICLOUD\nPUSH_NOTIFICATIONS\n"})
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	w.issueDeveloperID(requestDeveloperID(t, w, dir))
+	// That run added push notifications, which made the iOS profile invalid.
+	if out, err := appops(w, dir, "macos", "setup"); err != nil {
+		t.Fatalf("macos setup: %v\n%s", err, out)
+	}
+
+	kinds := map[string]string{}
+	for _, p := range w.profiles {
+		if p.state == "ACTIVE" {
+			kinds[p.kind] += p.bundle + " "
+		}
+	}
+	app, filter := w.bundleIDs["com.auronlabs.omnom"], w.bundleIDs["com.auronlabs.omnom.filter"]
+	if filter == "" || kinds["MAC_APP_DIRECT"] != app+" "+filter+" " {
+		t.Errorf("want Developer ID profiles for %s and %s, got %v", app, filter, kinds)
+	}
+	stored := w.folders["app-project|prod|/testflight"]
+	if stored["MACOS_PROVISIONING_PROFILE_B64"] == "" || stored["MACOS_FILTER_PROVISIONING_PROFILE_B64"] == "" {
+		t.Error("the macOS profiles were not stored under their own names")
+	}
+
+	out, err := appops(w, dir, "check")
+	if !errors.Is(err, cli.ErrMissing) || !strings.Contains(out, "missing a profile for com.auronlabs.omnom and this certificate") {
+		t.Errorf("check does not report the iOS profile that macOS made invalid: %v\n%s", err, out)
+	}
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup after macos setup: %v\n%s", err, out)
+	}
+	if out, err := appops(w, dir, "check"); err != nil {
+		t.Errorf("check after both: %v\n%s", err, out)
+	}
+}
+
+// runner makes the environment of a GitHub Actions job whose step is given the
+// secrets, and returns its home directory and the file its outputs go to.
+func runner(t *testing.T, secrets map[string]string) (home, output string) {
+	t.Helper()
+	home, output = t.TempDir(), filepath.Join(t.TempDir(), "output")
+	t.Setenv("HOME", home)
+	t.Setenv("RUNNER_TEMP", t.TempDir())
+	t.Setenv("GITHUB_OUTPUT", output)
+	for name, value := range secrets {
+		t.Setenv(name, value)
+	}
+	return home, output
+}
+
+func TestCIInstallPreparesARunnerFromTheStoredSecrets(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+"\n[macos]\n\n[android]\npackage = \"com.auronlabs.omnom\"\n")
+	for _, setup := range [][]string{{"ios", "setup"}, {"android", "setup", "--service-account", w.serviceAccount(t.TempDir())}} {
+		if out, err := appops(w, dir, setup...); err != nil {
+			t.Fatalf("%v: %v\n%s", setup, err, out)
+		}
+	}
+	w.issueDeveloperID(requestDeveloperID(t, w, dir))
+	if out, err := appops(w, dir, "macos", "setup"); err != nil {
+		t.Fatalf("macos setup: %v\n%s", err, out)
+	}
+	stored := w.folders["app-project|prod|/testflight"]
+	home, outputFile := runner(t, stored)
+
+	out, err := appops(w, dir, "ci", "install", "ios", "macos", "android")
+	if err != nil {
+		t.Fatalf("ci install: %v\n%s", err, out)
+	}
+	for name, value := range stored {
+		if name != "IOS_BUNDLE_ID" && len(value) > 8 && strings.Contains(out, value) {
+			t.Errorf("the output holds the value of %s", name)
+		}
+	}
+	outputs := map[string]string{}
+	written, _ := os.ReadFile(outputFile)
+	for line := range strings.Lines(string(written)) {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		outputs[name] = value
+	}
+
+	k := w.keychains[outputs["keychain"]]
+	if k == nil {
+		t.Fatalf("the keychain output names no keychain: %v", outputs)
+	}
+	if !k.unlocked || !k.silent || !slices.Equal(k.identities, []string{"Apple Distribution", "Developer ID Application: Example (TEAM123)"}) {
+		t.Errorf("codesign cannot use both certificates: %+v", k)
+	}
+	if outputs["developer-id-identity"] != k.identities[1] || outputs["distribution-identity"] != k.identities[0] {
+		t.Errorf("the identity outputs do not name the certificates: %v", outputs)
+	}
+	if !slices.Equal(k.certificates, []string{"Developer ID Certification Authority"}) {
+		t.Errorf("want the Developer ID's issuer in the keychain, got %v", k.certificates)
+	}
+	if k.notary[outputs["notary-profile"]] != "KEY123" {
+		t.Errorf("the notary profile %q does not hold the API key: %v", outputs["notary-profile"], k.notary)
+	}
+	if !slices.Equal(w.searchList, []string{outputs["keychain"], "/Users/runner/Library/Keychains/login.keychain-db"}) {
+		t.Errorf("tools search %v", w.searchList)
+	}
+	for file, secret := range map[string]string{
+		outputs["ios-profile"]:          "IOS_PROVISIONING_PROFILE_B64",
+		outputs["asc-key"]:              "ASC_PRIVATE_KEY_B64",
+		outputs["keystore"]:             "ANDROID_KEYSTORE_B64",
+		outputs["play-service-account"]: "PLAY_SERVICE_ACCOUNT_B64",
+		filepath.Join(home, "Library/MobileDevice/Provisioning Profiles/com.auronlabs.omnom.share.ios.mobileprovision"): "IOS_SHARE_PROVISIONING_PROFILE_B64",
+	} {
+		content, err := os.ReadFile(file)
+		if err != nil || base64.StdEncoding.EncodeToString(content) != stored[secret] {
+			t.Errorf("%s does not hold %s: %v", file, secret, err)
+		}
+	}
+
+	// A runner that keeps its disk still has the keychain of the last job.
+	if out, err := appops(w, dir, "ci", "install", "ios"); err != nil {
+		t.Fatalf("ci install on a used runner: %v\n%s", err, out)
+	}
+	if k := w.keychains[outputs["keychain"]]; len(k.identities) != 1 || len(w.searchList) != 2 {
+		t.Errorf("the last job's keychain was not replaced: %+v, search list %v", k, w.searchList)
+	}
+}
+
+func TestCIInstallRefusesWhatWouldFailLater(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+"\n[macos]\n")
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	stored := w.folders["app-project|prod|/testflight"]
+	for name, tc := range map[string]struct {
+		platform string
+		change   map[string]string
+		want     string
+	}{
+		"a secret the repository lacks": {"ios", map[string]string{"IOS_SHARE_PROVISIONING_PROFILE_B64": ""}, "IOS_SHARE_PROVISIONING_PROFILE_B64 not set"},
+		"every secret that is missing": {
+			"macos",
+			map[string]string{"ASC_KEY_ID": "", "ASC_ISSUER_ID": "", "ASC_PRIVATE_KEY_B64": ""},
+			"ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_B64, MACOS_DEVELOPER_ID_P12_B64, MACOS_DEVELOPER_ID_P12_PASSWORD not set",
+		},
+		"the wrong password":            {"ios", map[string]string{"IOS_DISTRIBUTION_P12_PASSWORD": "other"}, "does not open with IOS_DISTRIBUTION_P12_PASSWORD"},
+		"a platform that is not set up": {"tvos", nil, "has no [tvos]"},
+		"a Mac that is not a runner":    {"ios", map[string]string{"RUNNER_TEMP": ""}, "GitHub Actions runner"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner(t, stored)
+			for variable, value := range tc.change {
+				t.Setenv(variable, value)
+			}
+			_, err := appops(w, dir, "ci", "install", tc.platform)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want an error with %q, got %v", tc.want, err)
+			}
+			if len(w.searchList) != 1 {
+				t.Errorf("the search list was changed: %v", w.searchList)
+			}
+		})
+	}
+}
+
 func TestAndroidSetupStoresAKeystoreAndTheServiceAccount(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, "[team.infisical]\nproject_id = \"team-project\"\n\n[android]\npackage = \"com.auronlabs.omnom\"\n")
@@ -583,7 +847,10 @@ func TestConfigErrorsNameTheSetting(t *testing.T) {
 			"already stores its profile as IOS_SHARE_PROVISIONING_PROFILE_B64",
 		},
 		"tvOS without iOS": {"[tvos]\n", "add [ios]"},
-		"no platform":      {"[infisical]\nenv = \"prod\"\n", "no [ios] or [android]"},
+		"Mac profile without a bundle ID": {
+			"[macos]\ncapabilities = [\"PUSH_NOTIFICATIONS\"]\n", "[macos] needs bundle_id",
+		},
+		"no platform": {"[infisical]\nenv = \"prod\"\n", "no [ios], [macos] or [android]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := appops(w, project(t, tc.config), "check")

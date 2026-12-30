@@ -92,8 +92,10 @@ func (d Deps) doctor(ctx context.Context) error {
 		}
 		rep.Foundf("%s", what)
 	}
-	if project.IOS != nil {
+	if project.IOS != nil || project.MacOS != nil {
 		need("App Store Connect API key", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_CONTENTS")
+	}
+	if project.IOS != nil {
 		if project.Team.AppleID == "" {
 			rep.Notef("no Apple Account: set APPLE_ID, or apple_id under [team], before a run that creates an app record or assigns an App Group")
 		} else {
