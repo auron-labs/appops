@@ -70,7 +70,7 @@ Leave the section out for an app that does not ship on iOS.
 | `app_groups` | none | App Groups shared by the app and every extension. Each is registered, assigned to every target and checked in every profile |
 | `testflight_group` | `Internal` | The internal TestFlight group, which gets every build. Its testers are `team.testers` |
 | `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
-| `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml` | The directory of the MyGo project that `appops ios build` builds |
+| `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml` | The directory of the MyGo project that `appops ios build` builds, on a Mac or [on Linux](../README.md#on-linux) |
 | `workspace`, `project` | none | The Xcode workspace or project that `appops ios build` builds instead. One of the two, with `scheme` |
 | `scheme` | none | The Xcode scheme of the app |
 
@@ -236,5 +236,6 @@ project_id = "<the team project's ID>"
 | `ASC_KEY_INFISICAL_PROJECT_ID`, `ASC_KEY_INFISICAL_ENV`, `ASC_KEY_INFISICAL_PATH` | The team's Infisical project, when neither file sets it |
 | `INFISICAL_PROJECT_ID` | The app's Infisical project, when `appops.toml` does not set it |
 | `INFISICAL_PROFILE` | Read by the `infisical` CLI: the login profile, when `appops.toml` does not set one |
-| `INFISICAL_DOMAIN` | The Infisical instance. Needed only with an `infisical` CLI too old to have `infisical profile current` |
+| `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID`, `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` | A machine identity's credentials. With them appops does not use the `infisical` CLI, and `profile` settings do not apply |
+| `INFISICAL_DOMAIN` | The Infisical instance. Needed with a machine identity on an instance of your own, and with an `infisical` CLI too old to have `infisical profile current` |
 | `APPOPS_SENTRY_DSN` | Where appops reports its own failures. Unset means nowhere |

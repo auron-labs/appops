@@ -115,6 +115,70 @@ func TestIOSBuildRunsMyGoWithTheSecretsOfAJob(t *testing.T) {
 	left()
 }
 
+func TestIOSBuildSignsMyGoWithFilesOnLinux(t *testing.T) {
+	for name, content := range map[string]string{
+		"mygo.json":      `{"name": "Omnom", "identifier": "com.auronlabs.omnom"}`,
+		"mygo.config.ts": "export default defineConfig({})\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dir := project(t, omnom)
+			writeFiles(t, dir, map[string]string{name: content})
+			if out, err := appops(w, dir, "ios", "setup"); err != nil {
+				t.Fatalf("ios setup: %v\n%s", err, out)
+			}
+			w.goos = "linux"
+			left := mac(t, w)
+			removed := func() {
+				t.Helper()
+				for _, path := range w.signingFiles {
+					if fileExists(path) {
+						t.Errorf("the run left %s", path)
+					}
+				}
+				left()
+			}
+
+			if out, err := appops(w, dir, "ios", "build", "--build-number", "42"); err != nil {
+				t.Fatalf("ios build: %v\n%s", err, out)
+			}
+			if !slices.Equal(w.uploads, []string{"ios 42"}) {
+				t.Errorf("uploads = %v", w.uploads)
+			}
+			if _, ok := w.buildEnv["IOS_DISTRIBUTION_P12_B64"]; ok {
+				t.Error("the build tool saw the stored certificate")
+			}
+			removed()
+
+			w.buildBroken = true
+			w.signingFiles = nil
+			if out, err := appops(w, dir, "ios", "build"); err == nil {
+				t.Fatalf("a failed build passed:\n%s", out)
+			}
+			if w.signingFiles == nil {
+				t.Fatal("the failed build never got its signing files")
+			}
+			removed()
+		})
+	}
+}
+
+func TestIOSBuildNeedsAMacForXcode(t *testing.T) {
+	for name, tc := range map[string]struct{ goos, build string }{
+		"Xcode on Linux":  {"linux", "project = \"A.xcodeproj\"\nscheme = \"A\"\n"},
+		"MyGo on Windows": {"windows", "mygo = \"app\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.goos = tc.goos
+			_, err := appops(w, project(t, strings.Replace(omnom, "name =", tc.build+"name =", 1)), "ios", "build")
+			if err == nil || !strings.Contains(err.Error(), "needs a Mac") {
+				t.Errorf("want it to ask for a Mac, got %v", err)
+			}
+		})
+	}
+}
+
 func TestIOSBuildSaysWhatItCannotBuild(t *testing.T) {
 	w := newWorld(t)
 	for name, tc := range map[string]struct{ config, want string }{

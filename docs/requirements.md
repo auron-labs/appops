@@ -22,8 +22,9 @@ These hold for every command and every future feature.
 1. **Infisical is the only place a secret is edited.** appops writes secrets to
    Infisical and has Infisical sync them to GitHub. It never writes a GitHub
    secret directly: the next sync would overwrite it.
-2. **Infisical is whatever the user's CLI is logged in to.** No assumption of
-   Infisical Cloud. The instance comes from the login profile
+2. **Infisical is whatever the user's CLI is logged in to**, unless the
+   environment has a machine identity, which needs no CLI. No assumption of
+   Infisical Cloud. The CLI's instance comes from the login profile
    (`infisical profile current`), and the profile is the one the CLI selects for
    the directory unless the configuration names one. A user may have several
    profiles.
@@ -43,9 +44,11 @@ These hold for every command and every future feature.
    available.
 8. **Never replace an Android upload keystore that is stored.** Google Play ties
    an app to its upload key.
-9. **Multiplatform.** Everything except building and installing signing material
-   on a Mac must work on macOS, Linux and Windows. Do not shell out to `openssl`,
-   `jq`, `keytool` or `security`.
+9. **Multiplatform.** Everything except building, and installing signing
+   material, must work on macOS, Linux and Windows. Building for Apple platforms
+   needs a Mac, except a MyGo iOS app, which also builds on Linux. Do not shell
+   out to `openssl`, `jq`, `keytool` or `security`, other than `security` on a
+   Mac.
 10. **Not tied to one build tool.** `appops.toml` is the source of truth. A build
     tool's configuration (today MyGo's `mygo.json`) is read only by `init`, to
     fill that file in.
@@ -64,7 +67,7 @@ These hold for every command and every future feature.
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `macos setup` | Developer ID certificate, notarization key, secrets, sync, and for an app with a `bundle_id`: bundle IDs, capabilities, profiles |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
-| `ios build` | On a Mac, builds the iOS app with MyGo or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight |
+| `ios build` | Builds the iOS app with MyGo or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight. On Linux, the MyGo iOS app only |
 | `android listing` | Publishes the Play store listing's text and images from the project's files |
 | `ci install` | On a GitHub Actions runner, installs what a job signs and uploads with from the repository's secrets. The action in `action.yml` runs it |
 
@@ -109,17 +112,23 @@ change to it replaces both profiles.
 - **Secrets** come from the environment, under their stored names, when
   `IOS_DISTRIBUTION_P12_B64` is set, and from the app's Infisical folder
   otherwise. It never mixes the two.
-- **Signing files** live for the length of the run: the certificate in a new
-  keychain, the profiles where Xcode reads them, under names of their own, and
-  the API key in a temporary directory. All are removed afterwards, also when the
-  build fails or is interrupted.
+- **Signing files** live for the length of the run: on a Mac, the certificate in
+  a new keychain, the profiles where Xcode reads them, under names of their own,
+  and the API key in a temporary directory. All are removed afterwards, also when
+  the build fails or is interrupted.
+- **Linux** has no keychain or installed profiles: the certificate, the app's
+  profile and the API key are files in the temporary directory. MyGo signs with
+  them through apple-cross-action, which the job installs, not appops.
 - **Xcode** gets manual signing from an `-xcconfig` file, in which each target
   picks its profile by its bundle ID, so that nothing in the project has to name
   one. It runs with `-quiet`, because its full log prints the environment of
   every script.
 - **MyGo** takes the build number and profile only from its configuration, so
-  `mygo.json` is changed while it builds and then put back.
-- The build tool never gets the signing secrets in its environment.
+  `mygo.json` is changed while it builds and then put back. A `mygo.config.ts`
+  reads them from `APPOPS_BUILD_NUMBER` and `APPOPS_IOS_PROFILE`.
+- The build tool never gets the stored signing secrets in its environment. The
+  exception is MyGo on Linux, which takes the certificate's password only from
+  `MYGO_IOS_CERTIFICATE_PASSWORD`.
 
 ### macOS steps
 
@@ -260,11 +269,18 @@ session or driven browser.
   line per value, so a PEM key is stored with its line breaks as `\n`, which
   `actions/create-github-app-token` accepts, and other values of several lines
   are refused.
-- API, with the CLI's token: `GET` and `POST /v1/secret-syncs/github`,
+- Machine identity: Infisical's Go SDK replaces every use of the CLI when
+  `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` or `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`
+  is set. The instance is `INFISICAL_DOMAIN`, or Infisical Cloud. The same values
+  are refused as with the CLI, so that what is stored does not depend on the
+  login. A write that an approval policy holds back is an error. The build tool
+  never gets the credentials, which open the folder of the signing secrets.
+- API, with the token of either login. The SDK does not cover it: `GET` and `POST /v1/secret-syncs/github`,
   `POST /v1/secret-syncs/github/{id}/sync-secrets`,
   `GET /v1/app-connections/github`, and
   `GET /v1/app-connections/github/{id}/repositories`, which is not in
-  Infisical's API reference: `connection_id` works without it. Creating a GitHub connection has no API;
+  Infisical's API reference and refuses a machine identity: `connection_id` works
+  without it. Creating a GitHub connection has no API;
   the user adds one in the web interface.
 
 ## Out of scope for now

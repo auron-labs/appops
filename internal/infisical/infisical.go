@@ -1,10 +1,11 @@
-// Package infisical reads and writes secrets through the infisical CLI, and
-// manages GitHub secret syncs through the API of the instance the CLI is
-// logged in to.
+// Package infisical reads and writes secrets through the infisical CLI, or
+// through Infisical's SDK as a machine identity, and manages GitHub secret syncs
+// through the API of the same instance.
 package infisical
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,13 +19,15 @@ import (
 	"sort"
 	"strings"
 
+	sdk "github.com/infisical/go-sdk"
+
 	"github.com/auron-labs/appops/internal/run"
 )
 
 // Location is a folder of one environment of an Infisical project.
 type Location struct {
 	// Profile is the CLI login profile. Empty means the one the CLI selects
-	// for the directory.
+	// for the directory. A machine identity has none.
 	Profile string `toml:"profile"`
 	// ProjectID is empty for the project that the directory is linked to.
 	ProjectID string `toml:"project_id"`
@@ -34,11 +37,15 @@ type Location struct {
 
 func (l Location) String() string { return fmt.Sprintf("%s in %s", l.Path, l.Env) }
 
-// Client drives the infisical CLI from a project directory.
+// Client reaches Infisical for a project directory: as the machine identity in
+// the environment, or else with the infisical CLI.
 type Client struct {
 	Run  run.Runner
 	Dir  string
 	HTTP *http.Client
+
+	// identity is the SDK once it has logged in.
+	identity sdk.InfisicalClientInterface
 }
 
 func (c *Client) cli(ctx context.Context, loc Location, args ...string) ([]byte, error) {
@@ -60,6 +67,9 @@ func scope(loc Location) []string {
 // Secrets returns the secrets of a folder by name. A folder that does not
 // exist yet holds none.
 func (c *Client) Secrets(ctx context.Context, loc Location) (map[string]string, error) {
+	if UsesIdentity() {
+		return c.identitySecrets(ctx, loc)
+	}
 	// Expansion would rewrite a value that contains a ${reference}.
 	args := append([]string{"export", "--format", "json", "--expand=false", "--include-imports=false", "--silent"}, scope(loc)...)
 	out, err := c.cli(ctx, loc, args...)
@@ -98,6 +108,18 @@ func envSafe(value string) bool {
 		!strings.HasPrefix(value, `"`) && !strings.HasPrefix(value, "'")
 }
 
+func (c *Client) createFolder(ctx context.Context, loc Location, parent, name string) error {
+	if UsesIdentity() {
+		return c.createIdentityFolder(ctx, loc, parent, name)
+	}
+	args := []string{"secrets", "folders", "create", "--name", name, "--path", parent, "--env", loc.Env, "--silent"}
+	if loc.ProjectID != "" {
+		args = append(args, "--projectId", loc.ProjectID)
+	}
+	_, err := c.cli(ctx, loc, args...)
+	return err
+}
+
 // Set writes secrets to a folder, creating the folder when needed.
 func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]string) error {
 	parent := "/"
@@ -105,13 +127,9 @@ func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]strin
 		if folder == "" {
 			continue
 		}
-		args := []string{"secrets", "folders", "create", "--name", folder, "--path", parent, "--env", loc.Env, "--silent"}
-		if loc.ProjectID != "" {
-			args = append(args, "--projectId", loc.ProjectID)
-		}
 		// Creating a folder that exists fails; the write below reports a
 		// folder that is really missing.
-		_, _ = c.cli(ctx, loc, args...)
+		_ = c.createFolder(ctx, loc, parent, folder)
 		parent = strings.TrimSuffix(parent, "/") + "/" + folder
 	}
 
@@ -126,6 +144,10 @@ func (c *Client) Set(ctx context.Context, loc Location, secrets map[string]strin
 			return fmt.Errorf("the value of %s holds a line break, a ${reference} or quotes around it, which cannot be stored: use its base64 form", name)
 		}
 		fmt.Fprintf(&env, "%s=%s\n", name, secrets[name])
+	}
+
+	if UsesIdentity() {
+		return c.setIdentitySecrets(ctx, loc, names, secrets)
 	}
 
 	// A file keeps the values out of the process list.
@@ -185,9 +207,12 @@ var yamlProjectID = regexp.MustCompile(`(?m)^\s*project-id:\s*["']?([^"'\s]+)`)
 // Session is a login to one Infisical instance.
 type Session struct {
 	// API is the instance's API root, such as https://app.infisical.com/api.
-	API   string
-	token string
-	http  *http.Client
+	API string
+	// Identity is set for a machine identity's login, which Infisical refuses
+	// on the endpoints of its web interface.
+	Identity bool
+	token    string
+	http     *http.Client
 }
 
 var (
@@ -195,36 +220,48 @@ var (
 	jwt        = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 )
 
-// Login returns a session for the instance and user of a location's profile.
-func (c *Client) Login(ctx context.Context, loc Location) (*Session, error) {
-	// A self-hosted instance is recorded in the login profile, not in the
-	// environment. A CLI too old for profiles has only the environment.
-	api := os.Getenv("INFISICAL_DOMAIN")
-	if api == "" {
-		api = os.Getenv("INFISICAL_API_URL")
-	}
-	if api == "" {
-		if out, err := c.cli(ctx, loc, "profile", "current"); err == nil {
-			if m := domainLine.FindSubmatch(out); m != nil {
-				api = string(m[1])
-			}
-		}
-	}
-	if api == "" {
-		api = "https://app.infisical.com"
-	}
-	api = strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(api, "/"), "/api"), "/") + "/api"
+// domain is the instance that the environment names, if any.
+func domain() string {
+	return cmp.Or(os.Getenv("INFISICAL_DOMAIN"), os.Getenv("INFISICAL_API_URL"))
+}
 
-	out, err := c.cli(ctx, loc, "user", "get", "token", "--silent")
-	token := jwt.Find(out)
-	if err != nil || token == nil {
-		return nil, errors.New("infisical gave no login token: run 'infisical login'")
-	}
+// apiRoot is the API root of an instance, or of Infisical Cloud without one.
+func apiRoot(domain string) string {
+	domain = cmp.Or(domain, "https://app.infisical.com")
+	return strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(domain, "/"), "/api"), "/") + "/api"
+}
+
+// Login returns a session for the machine identity, or else for the instance and
+// user of a location's profile.
+func (c *Client) Login(ctx context.Context, loc Location) (*Session, error) {
 	client := c.HTTP
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Session{API: api, token: string(token), http: client}, nil
+	if UsesIdentity() {
+		identity, err := c.asIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &Session{API: apiRoot(domain()), Identity: true, token: identity.Auth().GetAccessToken(), http: client}, nil
+	}
+
+	// A self-hosted instance is recorded in the login profile, not in the
+	// environment. A CLI too old for profiles has only the environment.
+	instance := domain()
+	if instance == "" {
+		if out, err := c.cli(ctx, loc, "profile", "current"); err == nil {
+			if m := domainLine.FindSubmatch(out); m != nil {
+				instance = string(m[1])
+			}
+		}
+	}
+	out, err := c.cli(ctx, loc, "user", "get", "token", "--silent")
+	token := jwt.Find(out)
+	if err != nil || token == nil {
+		return nil, fmt.Errorf("infisical gave no login token: run 'infisical login', or set %s and %s", ClientIDVariable, ClientSecretVariable)
+	}
+	return &Session{API: apiRoot(instance), token: string(token), http: client}, nil
 }
 
 func (s *Session) call(ctx context.Context, method, path string, body, into any) error {

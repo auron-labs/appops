@@ -46,7 +46,7 @@ func project(t *testing.T, config string) string {
 	t.Helper()
 	// Nothing from the machine the tests run on.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, name := range []string{"APPLE_ID", "ASC_KEY_INFISICAL_PROJECT_ID", "ASC_KEY_INFISICAL_ENV", "ASC_KEY_INFISICAL_PATH", "INFISICAL_PROJECT_ID", "INFISICAL_DOMAIN", "INFISICAL_API_URL", "IOS_DISTRIBUTION_P12_B64"} {
+	for _, name := range []string{"APPLE_ID", "ASC_KEY_INFISICAL_PROJECT_ID", "ASC_KEY_INFISICAL_ENV", "ASC_KEY_INFISICAL_PATH", "INFISICAL_PROJECT_ID", "INFISICAL_DOMAIN", "INFISICAL_API_URL", "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "IOS_DISTRIBUTION_P12_B64"} {
 		t.Setenv(name, "")
 	}
 	dir := t.TempDir()
@@ -84,6 +84,7 @@ func appops(w *world, dir string, args ...string) (string, error) {
 		Run:          w,
 		HTTP:         http.DefaultClient,
 		Now:          time.Now,
+		OS:           w.goos,
 		PollInterval: time.Millisecond,
 		PlayURL:      w.play.URL,
 	}

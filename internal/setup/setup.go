@@ -30,6 +30,8 @@ type Env struct {
 	// nothing.
 	Check bool
 	Now   func() time.Time
+	// OS is the system the run is on, as runtime.GOOS names it.
+	OS string
 	// PollInterval is the wait between looks for a resource that Apple has
 	// created but does not list yet.
 	PollInterval time.Duration
@@ -264,6 +266,9 @@ func (e *Env) GitHubConnection(ctx context.Context, session *infisical.Session) 
 	if err != nil {
 		return "", err
 	}
+	if session.Identity {
+		return "", fmt.Errorf("Infisical has several GitHub connections and does not tell a machine identity which reach %s/%s: set connection_id under [github] to one of %s", owner, repo, connectionList(connections))
+	}
 	var reaching []infisical.Connection
 	var failures []error
 	for _, c := range connections {
@@ -283,11 +288,15 @@ func (e *Env) GitHubConnection(ctx context.Context, session *infisical.Session) 
 		reaching = connections
 		problem = fmt.Sprintf("found no GitHub connection in Infisical that reaches %s/%s: give one access to it on GitHub", owner, repo)
 	}
-	options := make([]string, len(reaching))
-	for i, c := range reaching {
+	return "", errors.Join(append([]error{fmt.Errorf("%s, or set connection_id under [github] to one of %s", problem, connectionList(reaching))}, failures...)...)
+}
+
+func connectionList(connections []infisical.Connection) string {
+	options := make([]string, len(connections))
+	for i, c := range connections {
 		options[i] = fmt.Sprintf("%s (%s)", c.ID, c.Name)
 	}
-	return "", errors.Join(append([]error{fmt.Errorf("%s, or set connection_id under [github] to one of %s", problem, strings.Join(options, ", "))}, failures...)...)
+	return strings.Join(options, ", ")
 }
 
 // poll looks for a resource until it shows up.

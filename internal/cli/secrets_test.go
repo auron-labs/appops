@@ -157,6 +157,7 @@ func TestInitListsTheSecretsOfTheWorkflows(t *testing.T) {
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DSN: ${{ secrets.SENTRY_DSN }}
+          INFISICAL_UNIVERSAL_AUTH_CLIENT_ID: ${{ secrets.INFISICAL_UNIVERSAL_AUTH_CLIENT_ID }}
           KEY: ${{ secrets.ASC_KEY_ID }}
 `,
 	})

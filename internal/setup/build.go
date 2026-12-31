@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/auron-labs/appops/internal/config"
+	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/keychain"
 	"github.com/auron-labs/appops/internal/mygo"
 	"github.com/auron-labs/appops/internal/xcode"
@@ -32,8 +33,8 @@ type signing struct {
 }
 
 // Build builds the app for the App Store and uploads it to TestFlight: with
-// MyGo, or with Xcode for iOS and tvOS. The signing files last as long as the
-// run.
+// MyGo, on macOS or Linux, or with Xcode for iOS and tvOS, on macOS. The signing
+// files last as long as the run.
 func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	cfg := e.Config.IOS
 	if cfg == nil {
@@ -52,6 +53,9 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 			return fmt.Errorf("set scheme under [tvos] in %s to the Xcode scheme of the tvOS app", config.FileName)
 		}
 		platforms = append(platforms, config.PlatformTVOS)
+	}
+	if e.OS != "darwin" && (e.OS != "linux" || mygoDir == "") {
+		return errors.New("this build needs a Mac with Xcode: only a MyGo project also builds on Linux")
 	}
 	if buildNumber == "" {
 		// Higher than the last one, on any machine.
@@ -92,9 +96,12 @@ func (e *Env) mygoDir() (string, error) {
 }
 
 // prepareSigning puts the platforms' certificate, profiles and API key in
-// place, from the environment or else from Infisical. cleanup removes them.
+// place, from the environment or else from Infisical: in a keychain and where
+// Xcode reads them on a Mac, and as files for MyGo on Linux. cleanup removes
+// them.
 func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (s *signing, cleanup func() error, err error) {
 	const prefix = "IOS_DISTRIBUTION"
+	cfg := e.Config.IOS
 	targets := make([]config.Signed, 0, len(platforms))
 	for _, platform := range platforms {
 		targets = append(targets, e.Config.Targets(platform)...)
@@ -127,8 +134,8 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 		return nil, nil, fmt.Errorf("making a directory for the signing files: %w", err)
 	}
 	// The build tool gets the secrets the project says it needs, and none that
-	// sign.
-	s = &signing{work: work, profiles: map[string]string{}, unset: needed}
+	// sign or that open the folder of the ones that do.
+	s = &signing{work: work, profiles: map[string]string{}, unset: append(needed, infisical.ClientIDVariable, infisical.ClientSecretVariable)}
 	if !fromEnv {
 		for _, name := range e.Config.Infisical.Required {
 			if value := secret(name); value != "" && os.Getenv(name) == "" {
@@ -164,6 +171,22 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 	if err := writeSecret(s.keyPath, "ASC_PRIVATE_KEY_B64", secret); err != nil {
 		return fail(err)
 	}
+	if e.OS == "linux" {
+		// MyGo signs with the files themselves: Linux has no keychain or
+		// installed profiles.
+		p12 := filepath.Join(work, "certificate.p12")
+		if _, err := e.writeCertificate(p12, prefix, secret); err != nil {
+			return fail(err)
+		}
+		s.env = append(s.env, "MYGO_IOS_CERTIFICATE="+p12, "MYGO_IOS_CERTIFICATE_PASSWORD="+secret(prefix+"_P12_PASSWORD"))
+		profile := filepath.Join(work, "app.mobileprovision")
+		if err := writeSecret(profile, cfg.Secret, secret); err != nil {
+			return fail(err)
+		}
+		s.profiles[cfg.Secret] = profile
+		e.Report.Didf("wrote the distribution certificate and the app's profile for MyGo")
+		return s, cleanup, nil
+	}
 	if chain, err = keychain.Create(ctx, e.Run, filepath.Join(work, "signing.keychain-db")); err != nil {
 		return fail(err)
 	}
@@ -191,14 +214,16 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 
 func (e *Env) buildMyGo(ctx context.Context, s *signing, dir, buildNumber string) (err error) {
 	project := &mygo.Project{Run: e.Run, Dir: dir, Env: s.env, Unset: s.unset}
-	restore, err := project.ConfigureIOS(buildNumber, s.profiles[e.Config.IOS.Secret])
+	profile := s.profiles[e.Config.IOS.Secret]
+	project.Env = append(project.Env, "APPOPS_IOS_PROFILE="+profile)
+	restore, err := project.ConfigureIOS(buildNumber, profile)
 	if err != nil {
 		return err
 	}
 	what := "iOS build " + buildNumber
 	if restore == nil {
 		what = "iOS build"
-		e.Report.Notef("the build number is up to mygo.config.ts, which can read it from APPOPS_BUILD_NUMBER")
+		e.Report.Notef("the build number and provisioning profile are up to mygo.config.ts, which can read them from APPOPS_BUILD_NUMBER and APPOPS_IOS_PROFILE")
 	} else {
 		defer func() { err = errors.Join(err, restore()) }()
 	}

@@ -25,12 +25,13 @@ changes nothing that is already in place. The same command renews a certificate
 or profile that has expired.
 
 appops drives other tools: [`asc`](https://github.com/rorkai/App-Store-Connect-CLI)
-for Apple, the `infisical` CLI for secrets, and
+for Apple, the `infisical` CLI for secrets unless it has a
+[machine identity](#without-the-infisical-cli), and
 [`gplay`](https://github.com/tamtom/play-console-cli) for the Google Play store
 listing. It runs on macOS, Linux and
 Windows. For iOS and tvOS, [`appops ios build`](#build-and-upload-to-testflight)
-also builds the app and uploads it; on other platforms, building and uploading
-stays with your build tool.
+also builds the app and uploads it, on a Mac, or on Linux for a MyGo iOS app.
+For Android and macOS, building and uploading stays with your build tool.
 
 ## Before you start
 
@@ -39,6 +40,7 @@ You need:
 - `infisical` installed, and `infisical login` done. A self-hosted
   Infisical instance and several login profiles both work: appops uses the
   instance and profile the `infisical` CLI selects for the project directory.
+  Or [a machine identity](#without-the-infisical-cli), which needs no CLI.
 - `asc`, only for iOS, tvOS and macOS apps.
 - `gplay` 1.1.0 or later, only to publish a
   [store listing](#google-play-store-listing).
@@ -66,6 +68,31 @@ testers = ["you@example.com"]
 [team.infisical]
 project_id = "<the team project's ID>"
 ```
+
+### Without the infisical CLI
+
+appops logs in to Infisical as a
+[machine identity](https://infisical.com/docs/documentation/platform/identities/universal-auth)
+with Universal Auth when the environment has its credentials:
+
+```sh
+export INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=...
+export INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=...
+export INFISICAL_DOMAIN=https://infisical.example.com # only for your own instance
+```
+
+They win over an `infisical login`, and `profile` settings do not apply. The app's
+project still comes from `project_id`, `INFISICAL_PROJECT_ID` or the file that
+`infisical init` wrote.
+
+Give the identity access to what it has to do:
+
+- `appops ios build` reads the app's folder.
+- A setup reads and writes the secrets and folders of the app's and the team's
+  projects, manages the app project's secret syncs, and uses the organization's
+  GitHub connection. With several connections, set
+  [`connection_id`](docs/config.md#github): Infisical does not tell an identity
+  which repositories each one reaches.
 
 ## Install
 
@@ -199,8 +226,8 @@ tvOS profiles. It does not set up an app that ships on tvOS only. See the
 
 ## Build and upload to TestFlight
 
-On a Mac with Xcode, this builds the app, signs it for the App Store and uploads
-it to TestFlight:
+On a Mac with Xcode, or [on Linux](#on-linux) for a MyGo project, this builds
+the app, signs it for the App Store and uploads it to TestFlight:
 
 ```sh
 appops ios build
@@ -239,8 +266,19 @@ The signing secrets come from Infisical, or from the environment when
           ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
 ```
 
-The certificate goes in a temporary keychain, and it, the profiles and the API
-key are removed when the run ends.
+With a [machine identity](#without-the-infisical-cli), a workflow needs only the
+identity's credentials, as secrets that you add to GitHub yourself. appops then
+reads the signing secrets from Infisical:
+
+```yaml
+      - run: appops ios build
+        env:
+          INFISICAL_UNIVERSAL_AUTH_CLIENT_ID: ${{ secrets.INFISICAL_UNIVERSAL_AUTH_CLIENT_ID }}
+          INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET: ${{ secrets.INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET }}
+```
+
+On a Mac the certificate goes in a temporary keychain, and it, the profiles and
+the API key are removed when the run ends.
 
 The build number is the minutes since 1970, so that each upload has a higher one
 than the last; `--build-number` sets another. The version stays the project's.
@@ -252,6 +290,48 @@ The build sees the environment appops runs in, without the signing secrets. When
 appops reads Infisical, it also gets the secrets named under `required`. Files
 the build needs from a secret, such as a `GoogleService-Info.plist`, have to be
 in place before.
+
+### On Linux
+
+A MyGo iOS app also builds on Linux, with
+[apple-cross-action](https://github.com/ShintoKosei/apple-cross-action/tree/v2)
+v2 and MyGo 0.23.0 or later. Xcode projects and tvOS apps need a Mac, and MyGo
+lists [what else does](https://github.com/auron-labs/mygo/blob/main/docs/mobile/building.md#building-for-ios-on-linux).
+`appops ios setup` is the same, and so are the secrets.
+
+The job installs the toolchain and loads its environment before appops runs:
+
+```yaml
+    runs-on: ubuntu-24.04
+    steps:
+      # Check out the project, set up Go, and add appops.
+      - uses: auron-labs/appops@<release>
+      - run: |
+          git clone --depth 1 --branch v2 https://github.com/ShintoKosei/apple-cross-action.git "$RUNNER_TEMP/apple-cross"
+          "$RUNNER_TEMP/apple-cross/bin/apple-cross" setup --enable-ios --install-swift --accept-apple-sdk-license
+          echo "$RUNNER_TEMP/apple-cross/bin" >>"$GITHUB_PATH"
+      - run: |
+          eval "$(apple-cross env)"
+          appops ios build
+        env:
+          # The signing secrets, as above.
+```
+
+`--accept-apple-sdk-license` accepts Apple's terms, which restrict the SDK to
+Apple hardware: pass it only if you may. apple-cross-action signs with your
+certificate, so consider pinning it to a commit.
+
+appops hands MyGo the certificate as a file, and its password in
+`MYGO_IOS_CERTIFICATE_PASSWORD`. MyGo's `buildCommand` sees that variable too.
+
+A `mygo.config.ts` has to read the profile's path as well as the build number:
+
+```ts
+ios: {
+  buildNumber: process.env.APPOPS_BUILD_NUMBER,
+  provisioningProfile: process.env.APPOPS_IOS_PROFILE,
+}
+```
 
 ## macOS
 

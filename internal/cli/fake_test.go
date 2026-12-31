@@ -60,7 +60,11 @@ type world struct {
 	answers     map[string]string   // what the user types when asked for a secret
 	asked       []string            // the secrets the user was asked for
 	syncRuns    int
-	api         *httptest.Server
+	// needsApproval holds each write by a machine identity for approval.
+	needsApproval bool
+	// noInfisicalCLI is a computer without the infisical command.
+	noInfisicalCLI bool
+	api            *httptest.Server
 
 	// Google Play.
 	play       *httptest.Server
@@ -85,6 +89,10 @@ type world struct {
 	schemes map[string][]string // Xcode scheme -> bundle IDs of its targets
 	uploads []string            // "<platform> <build number>" of each TestFlight upload
 	built   string              // build number of MyGo's last .ipa
+	// goos is the system appops runs on.
+	goos string
+	// signingFiles are the files MyGo was last given to sign with.
+	signingFiles []string
 	// buildEnv is the environment the last build tool saw.
 	buildEnv    map[string]string
 	buildBroken bool
@@ -137,6 +145,7 @@ const (
 func newWorld(t *testing.T) *world {
 	w := &world{
 		t:            t,
+		goos:         "darwin",
 		bundleIDs:    map[string]string{},
 		capabilities: map[string][]string{},
 		appGroups:    map[string]string{},
@@ -195,6 +204,10 @@ func newWorld(t *testing.T) *world {
 		w.reply(rw, map[string]any{"appConnections": w.connections})
 	})
 	api.HandleFunc("GET /api/v1/app-connections/github/{id}/repositories", func(rw http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") == "Bearer "+identityToken {
+			http.Error(rw, `{"message":"You are not allowed to access this resource"}`, http.StatusForbidden)
+			return
+		}
 		repositories, ok := w.reaches[req.PathValue("id")]
 		if !ok {
 			http.Error(rw, `{"message":"Bad credentials"}`, http.StatusBadRequest)
@@ -207,8 +220,10 @@ func newWorld(t *testing.T) *world {
 		}
 		w.reply(rw, object{"repositories": list})
 	})
+	w.secretsAPI(api)
 	w.api = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("Authorization") != "Bearer "+loginToken {
+		authorized := []string{"Bearer " + loginToken, "Bearer " + identityToken}
+		if !slices.Contains(authorized, req.Header.Get("Authorization")) && !strings.HasSuffix(req.URL.Path, "/universal-auth/login") {
 			http.Error(rw, `{"message":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
@@ -257,6 +272,9 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		}
 		out, err = w.asc(command, flags, cmd)
 	case "infisical":
+		if w.noInfisicalCLI {
+			return nil, errors.New("infisical is not installed")
+		}
 		return w.infisical(command, flags)
 	case "gplay":
 		out, err = w.gplay(command, flags, cmd)
@@ -264,6 +282,9 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		w.opened = append(w.opened, cmd.Args[len(cmd.Args)-1])
 		return nil, nil
 	case "security":
+		if w.goos != "darwin" {
+			return nil, errors.New("security is not installed")
+		}
 		return w.security(cmd.Args)
 	case "xcrun":
 		return w.notarytool(command, flags)

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"software.sslmate.com/src/go-pkcs12"
+
 	"github.com/auron-labs/appops/internal/run"
 )
 
@@ -143,7 +145,39 @@ func (w *world) plutil(args []string) ([]byte, error) {
 	return nil, errors.New("not a property list")
 }
 
-// mygo builds an .ipa from mygo.json and publishes it.
+// signsFiles signs as MyGo does on Linux: with the .p12 of the environment and
+// a .mobileprovision file of the app's App Store profile.
+func (w *world) signsFiles(profilePath string) error {
+	p12Path := w.buildEnv["MYGO_IOS_CERTIFICATE"]
+	p12, err := os.ReadFile(p12Path)
+	if err != nil {
+		return errors.New("linux signing needs a .p12 in MYGO_IOS_CERTIFICATE")
+	}
+	if _, _, _, err := pkcs12.DecodeChain(p12, w.buildEnv["MYGO_IOS_CERTIFICATE_PASSWORD"]); err != nil {
+		return err
+	}
+	id, err := os.ReadFile(profilePath)
+	if err != nil || filepath.Ext(profilePath) != ".mobileprovision" {
+		return errors.New("linux signing needs ios.provisioningProfile set to a .mobileprovision file")
+	}
+	app := w.bundleIDs["com.auronlabs.omnom"]
+	if !slices.ContainsFunc(w.profiles, func(p *profile) bool {
+		return p.id == string(id) && p.bundle == app && p.kind == "IOS_APP_STORE" && p.state == "ACTIVE"
+	}) {
+		return errors.New("the provisioning profile does not cover the app")
+	}
+	w.signingFiles = []string{p12Path, profilePath}
+	return nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// mygo builds an .ipa from mygo.json, or from a mygo.config.ts that reads what
+// appops puts in the environment, and publishes it. On a Mac it signs from a
+// keychain, on Linux with the files it is given.
 func (w *world) mygo(cmd run.Cmd) error {
 	switch strings.Join(cmd.Args, " ") {
 	case "tool mygo build -platform ios":
@@ -155,12 +189,28 @@ func (w *world) mygo(cmd run.Cmd) error {
 			} `json:"ios"`
 		}
 		data, err := os.ReadFile(filepath.Join(cmd.Dir, "mygo.json"))
-		if err != nil || json.Unmarshal(data, &config) != nil {
+		switch {
+		case err == nil:
+			if err := json.Unmarshal(data, &config); err != nil {
+				return err
+			}
+		case fileExists(filepath.Join(cmd.Dir, "mygo.config.ts")):
+			config.IOS.BuildNumber, config.IOS.ProvisioningProfile = w.buildEnv["APPOPS_BUILD_NUMBER"], w.buildEnv["APPOPS_IOS_PROFILE"]
+		default:
 			return errors.New("no mygo.json")
 		}
-		signs := slices.ContainsFunc(w.searchList, func(path string) bool { return w.keychains[path] != nil && w.keychains[path].silent })
-		if _, err := os.ReadFile(config.IOS.ProvisioningProfile); err != nil || !signs {
-			return errors.New("no app-store provisioning profile")
+		if w.goos == "linux" {
+			if err := w.signsFiles(config.IOS.ProvisioningProfile); err != nil {
+				return err
+			}
+		} else {
+			signs := slices.ContainsFunc(w.searchList, func(path string) bool { return w.keychains[path] != nil && w.keychains[path].silent })
+			if _, err := os.ReadFile(config.IOS.ProvisioningProfile); err != nil || !signs {
+				return errors.New("no app-store provisioning profile")
+			}
+		}
+		if w.buildBroken {
+			return errors.New("exit status 1")
 		}
 		w.built = config.IOS.BuildNumber
 		return nil

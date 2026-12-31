@@ -169,23 +169,12 @@ func (e *Env) installCertificates(ctx context.Context, dir string, prefixes []st
 // returns under the names starting with prefix.
 func (e *Env) installCertificate(ctx context.Context, chain *keychain.Keychain, dir, prefix string, secret func(string) string) (*x509.Certificate, error) {
 	path := filepath.Join(dir, "certificate.p12")
-	if err := writeSecret(path, prefix+"_P12_B64", secret); err != nil {
+	defer func() { _ = os.Remove(path) }()
+	certificate, err := e.writeCertificate(path, prefix, secret)
+	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.Remove(path) }()
-	p12, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s_P12_B64: %w", prefix, err)
-	}
-	password := secret(prefix + "_P12_PASSWORD")
-	_, certificate, _, err := pkcs12.DecodeChain(p12, password)
-	if err != nil {
-		return nil, fmt.Errorf("%s_P12_B64 does not open with %s_P12_PASSWORD: %w", prefix, prefix, err)
-	}
-	if !certificate.NotAfter.After(e.Now()) {
-		return nil, fmt.Errorf("the certificate in %s_P12_B64 expired on %s: run 'appops check' to see what to renew", prefix, certificate.NotAfter.Format("2 January 2006"))
-	}
-	if err := chain.ImportIdentity(ctx, path, password); err != nil {
+	if err := chain.ImportIdentity(ctx, path, secret(prefix+"_P12_PASSWORD")); err != nil {
 		return nil, err
 	}
 
@@ -204,6 +193,27 @@ func (e *Env) installCertificate(ctx context.Context, chain *keychain.Keychain, 
 		if err := chain.ImportCertificate(ctx, issuerPath); err != nil {
 			return nil, err
 		}
+	}
+	return certificate, nil
+}
+
+// writeCertificate writes to path the PKCS#12 file that secret returns under
+// the names starting with prefix, and returns its certificate, which has not
+// expired.
+func (e *Env) writeCertificate(path, prefix string, secret func(string) string) (*x509.Certificate, error) {
+	if err := writeSecret(path, prefix+"_P12_B64", secret); err != nil {
+		return nil, err
+	}
+	p12, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s_P12_B64: %w", prefix, err)
+	}
+	_, certificate, _, err := pkcs12.DecodeChain(p12, secret(prefix+"_P12_PASSWORD"))
+	if err != nil {
+		return nil, fmt.Errorf("%s_P12_B64 does not open with %s_P12_PASSWORD: %w", prefix, prefix, err)
+	}
+	if !certificate.NotAfter.After(e.Now()) {
+		return nil, fmt.Errorf("the certificate in %s_P12_B64 expired on %s: run 'appops check' to see what to renew", prefix, certificate.NotAfter.Format("2 January 2006"))
 	}
 	return certificate, nil
 }

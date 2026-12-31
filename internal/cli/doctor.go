@@ -16,14 +16,19 @@ func (d Deps) doctor(ctx context.Context) error {
 	rep := report.New(d.Out)
 
 	project, configErr := config.Load(d.Dir)
-	tools := [][2]string{{"infisical", "https://infisical.com/docs/cli/overview"}}
+	var tools [][2]string
+	if !infisical.UsesIdentity() {
+		tools = append(tools, [2]string{"infisical", "https://infisical.com/docs/cli/overview"})
+	}
 	if configErr != nil || project.IOS != nil || project.MacOS != nil {
 		tools = append(tools, [2]string{"asc", "https://github.com/rorkai/App-Store-Connect-CLI"})
 	}
 	if configErr == nil && project.Android != nil && project.Android.Listing != "" {
 		tools = append(tools, [2]string{"gplay", "https://github.com/tamtom/play-console-cli"})
 	}
-	rep.Section("Tools")
+	if len(tools) > 0 {
+		rep.Section("Tools")
+	}
 	for _, tool := range tools {
 		out, err := d.Run.Run(ctx, run.Cmd{Name: tool[0], Args: []string{"--version"}, Dir: d.Dir})
 		if err != nil {
@@ -52,7 +57,11 @@ func (d Deps) doctor(ctx context.Context) error {
 		rep.Missingf("%v", err)
 		return summary(d.Out, rep)
 	}
-	rep.Foundf("login at %s", session.API)
+	if session.Identity {
+		rep.Foundf("machine identity at %s", session.API)
+	} else {
+		rep.Foundf("login at %s", session.API)
+	}
 	if projectID, err := client.ProjectID(app); err != nil {
 		rep.Missingf("%v", err)
 	} else if _, err := client.Secrets(ctx, app); err != nil {

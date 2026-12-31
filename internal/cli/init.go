@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/auron-labs/appops/internal/config"
+	"github.com/auron-labs/appops/internal/infisical"
 )
 
 var configTemplate = template.Must(template.New(config.FileName).Funcs(template.FuncMap{
@@ -152,7 +153,11 @@ func workflowSecrets(dir string) (shared, required []string, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("finding the workflows: %w", err)
 	}
-	seen := map[string]bool{"GITHUB_TOKEN": true} // GitHub provides it.
+	seen := map[string]bool{
+		"GITHUB_TOKEN": true, // GitHub provides it.
+		// They open the folder, so they cannot come from it.
+		infisical.ClientIDVariable: true, infisical.ClientSecretVariable: true,
+	}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {

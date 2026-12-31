@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,6 +33,8 @@ type Deps struct {
 	Run  run.Runner
 	HTTP *http.Client
 	Now  func() time.Time
+	// OS is the system the command runs on, as runtime.GOOS names it.
+	OS string
 	// PollInterval is the wait between looks for a resource that Apple has
 	// created but does not list yet.
 	PollInterval time.Duration
@@ -50,6 +53,7 @@ func Defaults(version, dir string, out io.Writer) Deps {
 		Run:          run.Exec{},
 		HTTP:         &http.Client{Timeout: time.Minute},
 		Now:          time.Now,
+		OS:           runtime.GOOS,
 		PollInterval: 5 * time.Second,
 		PlayURL:      android.PlayURL,
 		ReadSecret:   terminalSecrets(),
@@ -77,16 +81,19 @@ func New(d Deps) *cobra.Command {
 		Use:   "build",
 		Short: "Build the app and upload it to TestFlight",
 		Long: `Build the app in appops.toml, signed for the App Store, and upload it to
-TestFlight. Needs a Mac with Xcode.
+TestFlight.
 
 Builds with MyGo, or with Xcode from the workspace or project and scheme under
 [ios], and the tvOS app with the scheme under [tvos]. 'appops ios setup' has to
 have run first.
 
+Xcode builds need a Mac. A MyGo project also builds on Linux, with
+apple-cross-action's tools on PATH and its environment loaded.
+
 The signing secrets come from the environment under their own names when
 IOS_DISTRIBUTION_P12_B64 is set, as in a GitHub Actions job, and from Infisical
-otherwise. They go in a temporary keychain and directory, which are removed
-when the run ends.`,
+otherwise. They go in a temporary directory, and on a Mac a temporary keychain,
+which are removed when the run ends.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			project, err := config.Load(d.Dir)
@@ -321,6 +328,7 @@ func (d Deps) env(project *config.Project) *setup.Env {
 		HTTP:         d.HTTP,
 		Report:       report.New(d.Out),
 		Now:          d.Now,
+		OS:           d.OS,
 		PollInterval: d.PollInterval,
 		PlayURL:      d.PlayURL,
 		ReadSecret:   d.ReadSecret,
