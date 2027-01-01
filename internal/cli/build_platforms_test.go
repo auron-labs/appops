@@ -363,7 +363,12 @@ func TestBuildsSayWhatTheyNeed(t *testing.T) {
 		"a MyGo project":   {"", "mygo.json", "web", "only the iOS app of a MyGo project"},
 		"no Android app":   {"", "nsh.json", "android", "has no [android]"},
 		"no Mac app":       {"", "nsh.json", "macos", "has no [macos]"},
-		"two projects":     {"[build]\nnsh = \"a\"\nnsgo = \"b\"\n", "", "web", "nsh or nsgo, not both"},
+		"two projects":     {"[build]\nnsh = \"a\"\nnsgo = \"b\"\n", "", "web", "only one of nsh, nsgo and blood"},
+		"two kinds":        {"[build]\nnsh = \"a\"\n[build.blood]\nweb = \"b\"\n", "", "web", "only one of nsh, nsgo and blood"},
+		"Android in Blood": {"[android]\npackage = \"a.b\"\n[build.blood]\ndesktop = \"a\"\n", "", "android", "Blood makes no Android app"},
+		"no Blood desktop": {"[build.blood]\nweb = \"b\"\n", "", "linux", "set desktop under [build.blood]"},
+		"no Blood website": {"[build.blood]\ndesktop = \"b\"\n", "", "web", "set web under [build.blood]"},
+		"no Mac bundle ID": {"[macos]\n[build.blood]\ndesktop = \"b\"\n", "", "macos", "[macos] needs bundle_id and name"},
 		"no Android setup": {"[android]\npackage = \"a.b\"\n", "nsh.json", "android", "run 'appops android setup'"},
 		"no Mac setup":     {"[macos]\n", "nsh.json", "macos", "run 'appops macos setup'"},
 	} {

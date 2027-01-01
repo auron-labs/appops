@@ -71,8 +71,8 @@ These hold for every command and every future feature.
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
 | `ios build` | Builds the iOS app with MyGo, NSH, NSGo or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight. On Linux, the MyGo iOS app only |
 | `android build` | Builds the Android app with NSH or NSGo, signed with the upload keystore, and releases it to a track of Google Play |
-| `macos build` | Builds the Mac app with NSH or NSGo, signed with the Developer ID, and has Apple notarize it |
-| `web build`, `linux build`, `windows build` | Build the app with NSH or NSGo. Nothing is signed or uploaded |
+| `macos build` | Builds the Mac app with NSH, NSGo or Blood, signed with the Developer ID, and has Apple notarize it |
+| `web build`, `linux build`, `windows build` | Build the app with NSH, NSGo or Blood. Nothing is signed or uploaded |
 | `android listing` | Publishes the Play store listing's text and images from the project's files |
 | `ci install` | On a GitHub Actions runner, installs what a job signs and uploads with from the repository's secrets. The action in `action.yml` runs it |
 
@@ -155,10 +155,16 @@ build goes to the output directory.
   Play service account; the keystore's password goes to the build tool in a
   variable of its own. NSGo finds the native debug symbols beside the bundle it
   built, so that one is released, not the copy.
-- **macOS**: the app is built for both architectures with the hardened runtime.
+- **macOS**: the app is built for both architectures, or for Apple silicon alone
+  with Blood, with the hardened runtime.
   appops has an NSH app notarized with the API key, staples the ticket to the app
   and then writes the `.zip`. NSGo does all that itself for its `.dmg`. An app that Apple rejects fails with Apple's log and
   leaves nothing in the output directory.
+- **Blood** is a compiler without a packager. appops makes the Mac app itself: the
+  executable, an `Info.plist`, the icon and the profile. The website and the
+  Xcode project for iOS have hosts that each project writes, so those come from
+  the project's own programs, which get no signing secret. An Android app would
+  need one of those as well as the signing that NSH and NSGo do, and is refused.
 - **Web, Linux and Windows**: appops has nothing to sign them with. They need no
   Infisical unless the project has `required` secrets that the environment lacks.
 
@@ -325,7 +331,8 @@ session or driven browser.
 Planned, in rough order. Design the current code so these fit, but do not build
 ahead of them.
 
-- Android and macOS builds of a MyGo project, or with Gradle and Xcode.
+- Android and macOS builds of a MyGo project, or with Gradle and Xcode, and the
+  Android app of a Blood project.
 - Reporting what happened to an uploaded build (processing, failed, available).
 - Renewing every app of the team in one command after a new certificate.
 - Reading project settings from other build tools and from Xcode projects.

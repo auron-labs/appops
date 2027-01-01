@@ -20,6 +20,7 @@ type fakeApp struct {
 	ID      string   `json:"id"`
 	Build   string   `json:"build"`
 	Bundles []string `json:"bundles,omitempty"` // that a profile covers
+	Needs   string   `json:"needs,omitempty"`   // the oldest macOS
 	Stapled bool     `json:"stapled,omitempty"`
 }
 
@@ -207,7 +208,7 @@ func (w *world) nsh(cmd run.Cmd) error {
 
 // ditto zips an app.
 func (w *world) ditto(args []string) error {
-	app, err := readApp(filepath.Join(args[len(args)-2], "Contents", "Info.plist"))
+	app, err := readBundle(args[len(args)-2])
 	if err != nil {
 		return err
 	}
@@ -261,13 +262,16 @@ func (w *world) xcrun(cmd run.Cmd) ([]byte, error) {
 		}
 		return []byte(`{"id": "submission-1", "status": "Accepted", "message": "Processing complete"}`), nil
 	case "stapler staple":
-		path := filepath.Join(words[2], "Contents", "Info.plist")
-		app, err := readApp(path)
+		app, err := readBundle(words[2])
 		if err != nil || !slices.Contains(w.notarized, app.ID+" "+app.Build) {
 			return fail("The staple and validate action failed! Error 65.")
 		}
+		info := filepath.Join(words[2], "Contents", "Info.plist")
+		if _, err := readApp(info); err != nil {
+			return nil, os.WriteFile(filepath.Join(words[2], "Contents", "CodeResources"), nil, 0o600)
+		}
 		app.Stapled = true
-		return nil, app.write(path)
+		return nil, app.write(info)
 	}
 	w.t.Errorf("unexpected xcrun command: %v", cmd.Args)
 	return fail("unknown command")

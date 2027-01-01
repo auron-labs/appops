@@ -85,7 +85,8 @@ TestFlight.
 
 Builds with MyGo, NSH or NSGo, or with Xcode from the workspace or project and
 scheme under [ios], and the tvOS app with the scheme under [tvos]. 'appops ios
-setup' has to have run first.
+setup' has to have run first. For a Blood app, the program that ios names under
+[build.blood] runs before Xcode.
 
 The other builds need a Mac. A MyGo project also builds on Linux, with
 apple-cross-action's tools on PATH and its environment loaded.
@@ -127,10 +128,10 @@ needs your Apple Account, and prompts for its password and two-factor code.`,
 	})
 
 	macos := &cobra.Command{Use: "macos", Short: "Developer ID and notarization", Args: cobra.NoArgs}
-	macos.AddCommand(d.newBuild("Build the Mac app, signed and notarized, for people to download", `Build the Mac app of the project under [build], for Apple silicon and Intel, sign
-it with the team's Developer ID, have Apple notarize it and write it as a .zip or
-.dmg file to the output directory. 'appops macos setup' has to have run first.
-It needs a Mac with Xcode.
+	macos.AddCommand(d.newBuild("Build the Mac app, signed and notarized, for people to download", `Build the Mac app of the project under [build], for Apple silicon and Intel, or
+for Apple silicon alone with Blood, sign it with the team's Developer ID, have
+Apple notarize it and write it as a .zip or .dmg file to the output directory.
+'appops macos setup' has to have run first. It needs a Mac with Xcode.
 
 The signing secrets come from the environment under their own names when
 MACOS_DEVELOPER_ID_P12_B64 is set, as in a GitHub Actions job, and from Infisical

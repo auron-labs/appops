@@ -39,6 +39,7 @@ It also builds and releases the app with the tool the project uses:
 | [MyGo](https://github.com/auron-labs/mygo) | [yes](#build-and-upload-to-testflight), also [on Linux](#on-linux) | | | | |
 | [NSH](https://nsh.dev) | [yes](#build-and-upload-to-testflight) | | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) |
 | [NSGo](https://nsgo.dev) | [yes](#build-and-upload-to-testflight) | | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) |
+| [Blood](https://blood-lang.org) | [with your Xcode project](#blood) | [with your Xcode project](#blood) | | [yes](#blood) | [yes](#blood), the web with your build program |
 
 Any other build tool can use the same secrets
 [in a workflow](#use-the-secrets-in-a-workflow).
@@ -397,6 +398,37 @@ here is set, as in a workflow:
 
 The other builds get the secrets named under `required`: from the environment
 when it has any of them, and from Infisical otherwise.
+
+### Blood
+
+[Blood](https://blood-lang.org) compiles an app but packages it for no platform,
+so a Blood project tells appops more. `appops.toml` is beside its
+`package.blood` or `workspace.blood`:
+
+```toml
+[build.blood]
+# The package whose entry is the app for macOS, Linux and Windows.
+desktop = "example.desktop"
+icon = "assets/Example.icns"
+# Programs in the project:
+web = "web/build.sh"
+ios = "ios/build.sh"
+```
+
+- **macOS:** `appops macos build` compiles the package for Apple silicon, makes
+  an app named after `name` around it, and signs and notarizes that. Its version
+  is the package's.
+- **Linux and Windows:** the build is the executable alone. An app that uses
+  Blood's `ui` on Linux needs wgpu-native where it runs.
+- **Web:** `appops web build` runs the program under `web`, which writes the
+  website to the directory in `APPOPS_OUTPUT`. In a script that is
+  `out="${APPOPS_OUTPUT:-build/web}"`.
+- **iOS and tvOS:** `appops ios build` runs the program under `ios`, which builds
+  the library and may generate the Xcode project. It then builds the `project` or
+  `workspace` and `scheme` under `[ios]` with Xcode, as for any other app.
+- **Android:** appops does not build a Blood app for Android.
+
+The programs also get the build number, in `APPOPS_BUILD_NUMBER`.
 
 ## macOS
 

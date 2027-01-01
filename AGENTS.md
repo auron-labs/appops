@@ -3,9 +3,9 @@
 A Go CLI that sets up app releases: Apple signing and store records through the
 `asc` CLI, an Android upload keystore, Play access check and store listing, the
 secrets in Infisical, and the Infisical sync that sends them to GitHub Actions
-secrets. The `build` commands build the app with MyGo, NSH, NSGo or Xcode, sign
-it, and upload it to TestFlight or Google Play. `action.yml` is a GitHub Action
-that installs those secrets on a runner.
+secrets. The `build` commands build the app with MyGo, NSH, NSGo, Blood or
+Xcode, sign it, and upload it to TestFlight or Google Play. `action.yml` is a
+GitHub Action that installs those secrets on a runner.
 
 Read [docs/requirements.md](docs/requirements.md) before changing behaviour: it
 holds the product rules, the contracts with `asc` and Infisical, and what is
@@ -53,6 +53,7 @@ Conventional Commits: release-please reads them to cut releases.
 | `internal/mygo` | The `mygo` build and publish commands |
 | `internal/nsh` | The `nsh` package and publish commands |
 | `internal/nsgo` | The `nsgo` build and publish commands |
+| `internal/blood` | The `blood` compiler, a project's own build programs, and the Mac app around an executable |
 | `internal/notary` | Notarizing and stapling a Mac app |
 | `internal/android` | Keystore generation and the Play access check |
 | `internal/run` | Running external tools; the seam the tests replace |
