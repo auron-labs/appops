@@ -48,7 +48,7 @@ Conventional Commits: release-please reads them to cut releases.
 | `internal/asc` | One typed method per `asc` command used |
 | `internal/gplay` | One typed method per `gplay` command used |
 | `internal/keychain` | The macOS tools that hold certificates and notary credentials |
-| `internal/infisical` | The `infisical` CLI for secrets, or the Go SDK for a machine identity in `identity.go`, and the REST API for syncs |
+| `internal/infisical` | The `infisical` CLI for secrets, or the REST API for a machine identity in `identity.go`, and the REST API for syncs |
 | `internal/xcode` | `xcodebuild`, the signing settings it is given, and reading a profile |
 | `internal/mygo` | The `mygo` build and publish commands |
 | `internal/android` | Keystore generation and the Play access check |

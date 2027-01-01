@@ -22,7 +22,7 @@ func useIdentity(t *testing.T, w *world) {
 	t.Setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "client-secret")
 }
 
-// secretsAPI serves the endpoints that Infisical's SDK calls.
+// secretsAPI serves the endpoints that take the place of the infisical CLI.
 func (w *world) secretsAPI(api *http.ServeMux) {
 	refuse := func(rw http.ResponseWriter, status int, message string) {
 		rw.Header().Set("Content-Type", "application/json")
@@ -71,36 +71,41 @@ func (w *world) secretsAPI(api *http.ServeMux) {
 		w.folders[key] = map[string]string{}
 		reply(rw, object{"folder": object{"id": key, "name": body["name"]}})
 	})
-	write := func(rw http.ResponseWriter, req *http.Request) {
+	api.HandleFunc("PATCH /api/v3/secrets/batch/raw", func(rw http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Project string `json:"workspaceId"`
 			Env     string `json:"environment"`
 			Path    string `json:"secretPath"`
-			Value   string `json:"secretValue"`
+			Mode    string `json:"mode"`
+			Secrets []struct {
+				Key   string `json:"secretKey"`
+				Value string `json:"secretValue"`
+			} `json:"secrets"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			w.t.Errorf("secret request: %v", err)
+			w.t.Errorf("secrets request: %v", err)
 		}
-		name := req.PathValue("name")
 		secrets, ok := w.folders[body.Project+"|"+body.Env+"|"+body.Path]
 		if !ok {
 			missing(rw, body.Path)
 			return
 		}
-		if _, exists := secrets[name]; exists != (req.Method == http.MethodPatch) {
-			refuse(rw, http.StatusBadRequest, "Secret already exists, or does not")
-			return
+		for _, secret := range body.Secrets {
+			if _, exists := secrets[secret.Key]; !exists && body.Mode != "upsert" {
+				refuse(rw, http.StatusNotFound, "Secret does not exist: "+secret.Key)
+				return
+			}
 		}
 		if w.needsApproval {
 			reply(rw, object{"approval": object{"id": "approval-1"}})
 			return
 		}
-		secrets[name] = body.Value
+		for _, secret := range body.Secrets {
+			secrets[secret.Key] = secret.Value
+		}
 		w.writes++
-		reply(rw, object{"secret": object{"id": name, "secretKey": name, "secretValue": body.Value}})
-	}
-	api.HandleFunc("POST /api/v3/secrets/raw/{name}", write)
-	api.HandleFunc("PATCH /api/v3/secrets/raw/{name}", write)
+		reply(rw, object{"secrets": body.Secrets})
+	})
 }
 
 func TestAMachineIdentityReplacesTheInfisicalCLI(t *testing.T) {

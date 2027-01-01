@@ -1,5 +1,5 @@
 // Package infisical reads and writes secrets through the infisical CLI, or
-// through Infisical's SDK as a machine identity, and manages GitHub secret syncs
+// through Infisical's API as a machine identity, and manages GitHub secret syncs
 // through the API of the same instance.
 package infisical
 
@@ -18,8 +18,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	sdk "github.com/infisical/go-sdk"
 
 	"github.com/auron-labs/appops/internal/run"
 )
@@ -44,8 +42,8 @@ type Client struct {
 	Dir  string
 	HTTP *http.Client
 
-	// identity is the SDK once it has logged in.
-	identity sdk.InfisicalClientInterface
+	// identity is the machine identity's session once it has logged in.
+	identity *Session
 }
 
 func (c *Client) cli(ctx context.Context, loc Location, args ...string) ([]byte, error) {
@@ -234,16 +232,8 @@ func apiRoot(domain string) string {
 // Login returns a session for the machine identity, or else for the instance and
 // user of a location's profile.
 func (c *Client) Login(ctx context.Context, loc Location) (*Session, error) {
-	client := c.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
 	if UsesIdentity() {
-		identity, err := c.asIdentity(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return &Session{API: apiRoot(domain()), Identity: true, token: identity.Auth().GetAccessToken(), http: client}, nil
+		return c.asIdentity(ctx)
 	}
 
 	// A self-hosted instance is recorded in the login profile, not in the
@@ -261,8 +251,16 @@ func (c *Client) Login(ctx context.Context, loc Location) (*Session, error) {
 	if err != nil || token == nil {
 		return nil, fmt.Errorf("infisical gave no login token: run 'infisical login', or set %s and %s", ClientIDVariable, ClientSecretVariable)
 	}
-	return &Session{API: apiRoot(instance), token: string(token), http: client}, nil
+	return &Session{API: apiRoot(instance), token: string(token), http: cmp.Or(c.HTTP, http.DefaultClient)}, nil
 }
+
+// refusal is an answer of the API that is not a success.
+type refusal struct {
+	status  int
+	message string
+}
+
+func (r *refusal) Error() string { return r.message }
 
 func (s *Session) call(ctx context.Context, method, path string, body, into any) error {
 	var payload io.Reader
@@ -277,7 +275,9 @@ func (s *Session) call(ctx context.Context, method, path string, body, into any)
 	if err != nil {
 		return fmt.Errorf("Infisical at %s: %w", s.API, err)
 	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
+	if s.token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.token)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.http.Do(req)
 	if err != nil {
@@ -296,7 +296,7 @@ func (s *Session) call(ctx context.Context, method, path string, body, into any)
 		if failure.Message == "" {
 			failure.Message = resp.Status
 		}
-		return fmt.Errorf("Infisical at %s: %s", s.API, failure.Message)
+		return fmt.Errorf("Infisical at %s: %w", s.API, &refusal{resp.StatusCode, failure.Message})
 	}
 	if err := json.Unmarshal(data, into); err != nil {
 		return fmt.Errorf("Infisical at %s did not answer with JSON: is that your instance?", s.API)

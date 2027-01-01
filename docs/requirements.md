@@ -269,13 +269,18 @@ session or driven browser.
   line per value, so a PEM key is stored with its line breaks as `\n`, which
   `actions/create-github-app-token` accepts, and other values of several lines
   are refused.
-- Machine identity: Infisical's Go SDK replaces every use of the CLI when
+- Machine identity: the API replaces every use of the CLI when
   `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID` or `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`
-  is set. The instance is `INFISICAL_DOMAIN`, or Infisical Cloud. The same values
-  are refused as with the CLI, so that what is stored does not depend on the
-  login. A write that an approval policy holds back is an error. The build tool
-  never gets the credentials, which open the folder of the signing secrets.
-- API, with the token of either login. The SDK does not cover it: `GET` and `POST /v1/secret-syncs/github`,
+  is set: `POST /v1/auth/universal-auth/login`, `GET /v3/secrets/raw`,
+  `PATCH /v3/secrets/batch/raw` with the mode `upsert`, and `POST /v1/folders`.
+  Infisical prefers `/v4/secrets`, which older instances do not have. Its Go SDK
+  is not used: it depends on the AWS, Google Cloud and Oracle SDKs and does not
+  cover secret syncs. The instance is `INFISICAL_DOMAIN`, or Infisical Cloud. The
+  same values are refused as with the CLI, so that what is stored does not depend
+  on the login. A write that an approval policy holds back is an error. The build
+  tool never gets the credentials, which open the folder of the signing secrets.
+- API, with the token of either login:
+  `GET` and `POST /v1/secret-syncs/github`,
   `POST /v1/secret-syncs/github/{id}/sync-secrets`,
   `GET /v1/app-connections/github`, and
   `GET /v1/app-connections/github/{id}/repositories`, which is not in
