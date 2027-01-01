@@ -15,16 +15,22 @@ import (
 	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/keychain"
 	"github.com/auron-labs/appops/internal/mygo"
+	"github.com/auron-labs/appops/internal/nsh"
 	"github.com/auron-labs/appops/internal/xcode"
 )
+
+// distribution starts the names of the secrets that hold the team's distribution
+// certificate.
+const distribution = "IOS_DISTRIBUTION"
 
 // signing is what a build signs and uploads with while its run lasts.
 type signing struct {
 	work     string
-	identity string // SHA-1 of the distribution certificate
+	identity string // SHA-1 of the certificate
 	keyPath  string
 	keyID    string
 	issuerID string
+	appID    string // of the App Store Connect record, or "" when it is not stored
 	// profiles holds the installed profile of each target, by the name of its
 	// secret.
 	profiles map[string]string
@@ -33,14 +39,14 @@ type signing struct {
 }
 
 // Build builds the app for the App Store and uploads it to TestFlight: with
-// MyGo, on macOS or Linux, or with Xcode for iOS and tvOS, on macOS. The signing
-// files last as long as the run.
+// MyGo, on macOS or Linux, or on macOS with NSH, or with Xcode for iOS and tvOS.
+// The signing files last as long as the run.
 func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	cfg := e.Config.IOS
 	if cfg == nil {
 		return fmt.Errorf("%s has no [ios]", config.FileName)
 	}
-	mygoDir, err := e.mygoDir()
+	mygoDir, nshDir, err := e.iosProject()
 	if err != nil {
 		return err
 	}
@@ -48,6 +54,9 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	if tv := e.Config.TVOS; tv != nil {
 		if mygoDir != "" {
 			return fmt.Errorf("MyGo builds no tvOS app: remove [tvos] from %s, or build both with Xcode", config.FileName)
+		}
+		if nshDir != "" {
+			return fmt.Errorf("NSH builds no tvOS app: remove [tvos] from %s, or build both with Xcode", config.FileName)
 		}
 		if tv.Scheme == "" {
 			return fmt.Errorf("set scheme under [tvos] in %s to the Xcode scheme of the tvOS app", config.FileName)
@@ -57,76 +66,143 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	if e.OS != "darwin" && (e.OS != "linux" || mygoDir == "") {
 		return errors.New("this build needs a Mac with Xcode: only a MyGo project also builds on Linux")
 	}
-	if buildNumber == "" {
-		// Higher than the last one, on any machine.
-		buildNumber = strconv.FormatInt(e.Now().Unix()/60, 10)
-	}
+	buildNumber = e.buildNumber(buildNumber)
 
-	s, cleanup, err := e.prepareSigning(ctx, platforms)
+	s, cleanup, err := e.prepareSigning(ctx, distribution, platforms)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, cleanup()) }()
 	s.env = append(s.env, "APPOPS_BUILD_NUMBER="+buildNumber)
 
-	if mygoDir != "" {
+	switch {
+	case mygoDir != "":
 		return e.buildMyGo(ctx, s, mygoDir, buildNumber)
+	case nshDir != "":
+		return e.buildNSH(ctx, s, nshDir, buildNumber)
 	}
 	return e.buildXcode(ctx, s, platforms, buildNumber)
 }
 
-// mygoDir is the directory of the MyGo project to build, or "" for an Xcode
-// build.
-func (e *Env) mygoDir() (string, error) {
+// buildNumber is the one the user gave, or else one that is higher than the
+// last, on any machine.
+func (e *Env) buildNumber(given string) string {
+	if given != "" {
+		return given
+	}
+	return strconv.FormatInt(e.Now().Unix()/60, 10)
+}
+
+// iosProject is the directory of the MyGo or the NSH project that the iOS app is
+// built from. Both are "" for an Xcode build.
+func (e *Env) iosProject() (mygoDir, nshDir string, err error) {
 	cfg := e.Config.IOS
 	switch {
 	case cfg.MyGo != "":
-		return e.Config.Path(cfg.MyGo), nil
+		return e.Config.Path(cfg.MyGo), "", nil
 	case cfg.Workspace == "" && cfg.Project == "":
-		for _, name := range []string{"mygo.json", "mygo.config.ts"} {
-			if _, err := os.Stat(e.Config.Path(name)); err == nil {
-				return e.Config.Dir, nil
-			}
+		if e.Config.Build.NSH == "" && e.isMyGo() {
+			return e.Config.Dir, "", nil
 		}
-		return "", fmt.Errorf("say what to build under [ios] in %s: workspace or project with scheme for Xcode, or mygo with the MyGo project's directory", config.FileName)
+		if dir := e.nshDir(); dir != "" {
+			return "", dir, nil
+		}
+		return "", "", fmt.Errorf("say what to build in %s: under [ios], workspace or project with scheme for Xcode, or mygo with the MyGo project's directory; or under [build], nsh with the NSH project's directory", config.FileName)
 	case cfg.Scheme == "":
-		return "", fmt.Errorf("set scheme under [ios] in %s to the Xcode scheme of the app", config.FileName)
+		return "", "", fmt.Errorf("set scheme under [ios] in %s to the Xcode scheme of the app", config.FileName)
 	}
-	return "", nil
+	return "", "", nil
 }
 
-// prepareSigning puts the platforms' certificate, profiles and API key in
-// place, from the environment or else from Infisical: in a keychain and where
-// Xcode reads them on a Mac, and as files for MyGo on Linux. cleanup removes
-// them.
-func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (s *signing, cleanup func() error, err error) {
-	const prefix = "IOS_DISTRIBUTION"
-	cfg := e.Config.IOS
+// isMyGo reports whether a MyGo project is beside appops.toml.
+func (e *Env) isMyGo() bool {
+	return e.hasFile("mygo.json") || e.hasFile("mygo.config.ts")
+}
+
+func (e *Env) hasFile(name string) bool {
+	_, err := os.Stat(e.Config.Path(name))
+	return err == nil
+}
+
+// nshDir is the directory of the NSH project, or "" when there is none.
+func (e *Env) nshDir() string {
+	switch {
+	case e.Config.Build.NSH != "":
+		return e.Config.Path(e.Config.Build.NSH)
+	case e.hasFile("nsh.json"):
+		return e.Config.Dir
+	}
+	return ""
+}
+
+// project is the one that every platform except iOS and tvOS is built from.
+func (e *Env) project() (*nsh.Project, error) {
+	dir := e.nshDir()
+	if dir == "" {
+		if e.isMyGo() {
+			return nil, errors.New("appops builds only the iOS app of a MyGo project: use 'go tool mygo build' for the others")
+		}
+		return nil, fmt.Errorf("say what to build in %s: nsh under [build], with the NSH project's directory", config.FileName)
+	}
+	return &nsh.Project{Run: e.Run, Dir: dir, Unset: []string{infisical.ClientIDVariable, infisical.ClientSecretVariable}}, nil
+}
+
+// signingSecrets returns what looks up the secrets that a platform signs and
+// uploads with, all of which are set: in the environment when it has the first
+// of them, as in a GitHub Actions job, and in Infisical otherwise. required is
+// then the environment that the project says its build needs.
+func (e *Env) signingSecrets(ctx context.Context, platform string, needed ...string) (secret func(string) string, required []string, err error) {
+	if os.Getenv(needed[0]) != "" {
+		if unset := missing(needed, os.Getenv); len(unset) > 0 {
+			return nil, nil, fmt.Errorf("%s not set: pass each to the step under env, as NAME: ${{ secrets.NAME }}", strings.Join(unset, ", "))
+		}
+		return os.Getenv, nil, nil
+	}
+	stored, err := e.appSecrets(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	secret = func(name string) string { return stored[name] }
+	if unset := missing(needed, secret); len(unset) > 0 {
+		return nil, nil, fmt.Errorf("%s missing at %s in Infisical: run 'appops %s setup'", strings.Join(unset, ", "), e.Config.Infisical.Location(), platform)
+	}
+	return secret, e.requiredEnv(secret), nil
+}
+
+func missing(names []string, secret func(string) string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return secret(name) != "" })
+}
+
+// requiredEnv is the environment with the project's required secrets, without
+// the ones that are set already.
+func (e *Env) requiredEnv(secret func(string) string) []string {
+	var env []string
+	for _, name := range e.Config.Infisical.Required {
+		if value := secret(name); value != "" && os.Getenv(name) == "" {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
+// prepareSigning puts the certificate whose secrets start with prefix, the
+// platforms' profiles and the API key in place, from the environment or else
+// from Infisical: in a keychain and where Xcode reads them on a Mac, and as files
+// for MyGo on Linux. cleanup removes them.
+func (e *Env) prepareSigning(ctx context.Context, prefix string, platforms []config.Platform) (s *signing, cleanup func() error, err error) {
 	targets := make([]config.Signed, 0, len(platforms))
 	for _, platform := range platforms {
 		targets = append(targets, e.Config.Targets(platform)...)
 	}
 	needed := make([]string, 0, 5+len(targets))
-	needed = append(needed, "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64", prefix+"_P12_B64", prefix+"_P12_PASSWORD")
+	needed = append(needed, prefix+"_P12_B64", prefix+"_P12_PASSWORD", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64")
 	for _, target := range targets {
 		needed = append(needed, target.Secret)
 	}
 
-	// The environment of a GitHub Actions job holds them; Infisical does
-	// everywhere else.
-	secret, fromEnv := os.Getenv, os.Getenv(prefix+"_P12_B64") != ""
-	if !fromEnv {
-		stored, err := e.appSecrets(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		secret = func(name string) string { return stored[name] }
-	}
-	if unset := slices.DeleteFunc(slices.Clone(needed), func(name string) bool { return secret(name) != "" }); len(unset) > 0 {
-		if fromEnv {
-			return nil, nil, fmt.Errorf("%s not set: pass each to the step under env, as NAME: ${{ secrets.NAME }}", strings.Join(unset, ", "))
-		}
-		return nil, nil, fmt.Errorf("%s missing at %s in Infisical: run 'appops ios setup'", strings.Join(unset, ", "), e.Config.Infisical.Location())
+	secret, required, err := e.signingSecrets(ctx, string(platforms[0]), needed...)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	work, err := os.MkdirTemp("", "appops-build-")
@@ -135,13 +211,9 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 	}
 	// The build tool gets the secrets the project says it needs, and none that
 	// sign or that open the folder of the ones that do.
-	s = &signing{work: work, profiles: map[string]string{}, unset: append(needed, infisical.ClientIDVariable, infisical.ClientSecretVariable)}
-	if !fromEnv {
-		for _, name := range e.Config.Infisical.Required {
-			if value := secret(name); value != "" && os.Getenv(name) == "" {
-				s.env = append(s.env, name+"="+value)
-			}
-		}
+	s = &signing{
+		work: work, profiles: map[string]string{}, appID: secret("ASC_APP_ID"),
+		env: required, unset: append(needed, infisical.ClientIDVariable, infisical.ClientSecretVariable),
 	}
 
 	var chain *keychain.Keychain
@@ -180,10 +252,11 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 		}
 		s.env = append(s.env, "MYGO_IOS_CERTIFICATE="+p12, "MYGO_IOS_CERTIFICATE_PASSWORD="+secret(prefix+"_P12_PASSWORD"))
 		profile := filepath.Join(work, "app.mobileprovision")
-		if err := writeSecret(profile, cfg.Secret, secret); err != nil {
+		app := targets[0].Secret
+		if err := writeSecret(profile, app, secret); err != nil {
 			return fail(err)
 		}
-		s.profiles[cfg.Secret] = profile
+		s.profiles[app] = profile
 		e.Report.Didf("wrote the distribution certificate and the app's profile for MyGo")
 		return s, cleanup, nil
 	}
@@ -198,7 +271,7 @@ func (e *Env) prepareSigning(ctx context.Context, platforms []config.Platform) (
 	if err := chain.Search(ctx); err != nil {
 		return fail(err)
 	}
-	e.Report.Didf("installed the distribution certificate")
+	e.Report.Didf("installed the signing certificate")
 	for _, target := range targets {
 		// Not the name 'ci install' uses, whose files must outlast this run.
 		paths, err := installProfile(target, "appops-build.", secret)
@@ -236,6 +309,30 @@ func (e *Env) buildMyGo(ctx context.Context, s *signing, dir, buildNumber string
 		return err
 	}
 	e.Report.Didf("uploaded the %s to TestFlight", what)
+	return nil
+}
+
+// profilePaths lists the installed profiles of a platform's targets.
+func (e *Env) profilePaths(s *signing, platform config.Platform) []string {
+	targets := e.Config.Targets(platform)
+	paths := make([]string, 0, len(targets))
+	for _, target := range targets {
+		paths = append(paths, s.profiles[target.Secret])
+	}
+	return paths
+}
+
+func (e *Env) buildNSH(ctx context.Context, s *signing, dir, buildNumber string) error {
+	project := &nsh.Project{Run: e.Run, Dir: dir, Env: s.env, Unset: s.unset}
+	e.Report.Section("iOS build " + buildNumber)
+	ipa, err := project.PackageIOS(ctx, e.Config.IOS.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformIOS), filepath.Join(s.work, "out"))
+	if err != nil {
+		return err
+	}
+	if err := project.PublishIOS(ctx, ipa, s.appID, s.keyPath, s.keyID, s.issuerID); err != nil {
+		return err
+	}
+	e.Report.Didf("uploaded the iOS build %s to TestFlight", buildNumber)
 	return nil
 }
 

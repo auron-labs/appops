@@ -36,7 +36,7 @@ func (e *Env) Install(ctx context.Context, platforms []string) error {
 	var needed, certificates []string
 	var targets []config.Signed
 	for _, platform := range platforms {
-		prefix := "IOS_DISTRIBUTION"
+		prefix := distribution
 		switch platform {
 		case "android":
 			if e.Config.Android == nil {

@@ -208,7 +208,7 @@ func (e *Env) certificate(ctx context.Context, apple *asc.Client, work string) (
 	if err != nil {
 		return nil, err
 	}
-	signer := e.storedIdentity(onAccount, "IOS_DISTRIBUTION")
+	signer := e.storedIdentity(onAccount, distribution)
 	switch {
 	case signer != nil:
 		r.Foundf("certificate %s", signer.certificateID)
@@ -224,7 +224,7 @@ func (e *Env) certificate(ctx context.Context, apple *asc.Client, work string) (
 		r.Didf("created certificate %s", signer.certificateID)
 		r.Notef("apps set up with an earlier certificate keep it until 'appops ios setup' runs in each")
 	}
-	return signer, e.shareIdentity(ctx, signer, "IOS_DISTRIBUTION")
+	return signer, e.shareIdentity(ctx, signer, distribution)
 }
 
 func createIdentity(ctx context.Context, apple *asc.Client, work string) (*identity, error) {

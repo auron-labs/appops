@@ -47,7 +47,7 @@ Where the app's release secrets are stored.
 | `env` | `prod` | The environment's slug |
 | `path` | `/release` | The folder. Infisical sends everything in it to GitHub, so keep it for release secrets |
 | `shared` | none | Names of secrets the workflows need that every project of the team uses, such as a GitHub App's key. Every setup copies them from the team's Infisical project. It asks for one that is missing there and keeps it for the team |
-| `required` | none | Names of secrets the workflows need that are this project's own. Every setup asks for the ones the folder lacks. `appops check` reports the ones the folder lacks, and `appops ios build` gives them to the build when it reads Infisical |
+| `required` | none | Names of secrets the workflows need that are this project's own. Every setup asks for the ones the folder lacks. `appops check` reports the ones the folder lacks, and the build commands give them to the build when they read Infisical |
 
 ### `[github]`
 
@@ -55,6 +55,16 @@ Where the app's release secrets are stored.
 | --- | --- | --- |
 | `repo` | The `origin` remote | `owner/name` of the repository that receives the secrets |
 | `connection_id` | The only GitHub connection that reaches the repository | The Infisical GitHub connection the sync uses. Needed only when several reach it |
+
+### `[build]`
+
+The project that the build commands build.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `nsh` | `.` when `nsh.json` is beside `appops.toml` | The directory of the NSH project, for every platform except tvOS. NSH builds iOS and macOS apps on a Mac, Linux apps on Linux and Windows apps on Windows |
+
+`mygo`, `workspace` and `project` under [`[ios]`](#ios) win over it for iOS.
 
 ### `[ios]`
 
@@ -70,7 +80,7 @@ Leave the section out for an app that does not ship on iOS.
 | `app_groups` | none | App Groups shared by the app and every extension. Each is registered, assigned to every target and checked in every profile |
 | `testflight_group` | `Internal` | The internal TestFlight group, which gets every build. Its testers are `team.testers` |
 | `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
-| `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml` | The directory of the MyGo project that `appops ios build` builds, on a Mac or [on Linux](../README.md#on-linux) |
+| `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml`, unless [`[build]`](#build) names a project | The directory of the MyGo project that `appops ios build` builds, on a Mac or [on Linux](../README.md#on-linux) |
 | `workspace`, `project` | none | The Xcode workspace or project that `appops ios build` builds instead. One of the two, with `scheme` |
 | `scheme` | none | The Xcode scheme of the app |
 
@@ -111,7 +121,7 @@ extension, and adds the tvOS platform to the app record.
 | `entitlements` | none | As for the app in `[ios]` |
 | `capabilities` | none | As for the app in `[ios]` |
 | `secret` | `TVOS_PROVISIONING_PROFILE_B64` | The name the app's tvOS profile is stored under |
-| `scheme` | none | The Xcode scheme that `appops ios build` builds, from the workspace or project in `[ios]`. MyGo builds no tvOS app |
+| `scheme` | none | The Xcode scheme that `appops ios build` builds, from the workspace or project in `[ios]`. MyGo and NSH build no tvOS app |
 
 `[[tvos.extension]]` takes the settings of `[[ios.extension]]`, and its profile
 is stored as `TVOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]`
