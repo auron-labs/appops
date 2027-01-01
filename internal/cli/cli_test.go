@@ -869,12 +869,12 @@ func TestInitReadsTheAppOfEachTool(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, "appops.toml")); err != nil {
 				t.Fatal(err)
 			}
-			writeFiles(t, dir, map[string]string{app.marker: app.config})
+			writeFiles(t, dir, map[string]string{app.marker: strings.Replace(app.config, "com.auronlabs.omnom", "com.auron-labs.2omnom", 1)})
 			if out, err := appops(newWorld(t), dir, "init"); err != nil {
 				t.Fatalf("init: %v\n%s", err, out)
 			}
 			written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
-			for _, want := range []string{`bundle_id = "com.auronlabs.omnom"`, `name = "Omnom"`, `package = "com.auronlabs.omnom"`} {
+			for _, want := range []string{`bundle_id = "com.auron-labs.2omnom"`, `name = "Omnom"`, `package = "com.auron_labs.a2omnom"`} {
 				if !strings.Contains(string(written), want) {
 					t.Errorf("appops.toml lacks %s:\n%s", want, written)
 				}

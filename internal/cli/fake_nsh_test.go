@@ -190,6 +190,9 @@ func (w *world) nsh(cmd run.Cmd) error {
 		}
 		return app.write(out + ".aab")
 	case "macos":
+		if len(profiles) > 1 {
+			return fail("a macOS package takes one --profile, the app's")
+		}
 		if err := w.codesign(&app, flags["sign"], "MAC_APP_DIRECT", profiles); err != nil {
 			return fail("%v", err)
 		}

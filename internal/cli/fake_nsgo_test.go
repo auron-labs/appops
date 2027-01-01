@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -34,8 +35,14 @@ func (w *world) nsgo(cmd run.Cmd) error {
 		}
 	}
 	var config struct {
-		Name string `yaml:"name"`
-		ID   string `yaml:"id"`
+		Name  string `yaml:"name"`
+		ID    string `yaml:"id"`
+		Build struct {
+			SkipInstallers []string `yaml:"skip_installers"`
+		} `yaml:"build"`
+		Updates struct {
+			Channel string `yaml:"channel"`
+		} `yaml:"updates"`
 	}
 	data, err := os.ReadFile(filepath.Join(cmd.Dir, "nsgo.yaml"))
 	if err != nil || yaml.Unmarshal(data, &config) != nil {
@@ -72,12 +79,22 @@ func (w *world) nsgo(cmd run.Cmd) error {
 	release := filepath.Join(flags["output"], "releases", name)
 	switch target {
 	case "ios":
-		profiles := []string{flags["profile"]}
-		if flags["share-profile"] != "" {
-			profiles = append(profiles, flags["share-profile"])
+		bundles := map[string]string{
+			"profile": app.ID, "widgets-profile": app.ID + ".widgets", "share-profile": app.ID + ".share",
+			"clip-profile": app.ID + ".Clip", "keyboard-profile": app.ID + ".keyboard",
 		}
-		if err := w.codesign(&app, flags["sign"], "IOS_APP_STORE", profiles); err != nil {
-			return fail("%v", err)
+		for flag, file := range flags {
+			if !strings.HasSuffix(flag, "profile") {
+				continue
+			}
+			bundle := fakeApp{ID: bundles[flag]}
+			if err := w.codesign(&bundle, flags["sign"], "IOS_APP_STORE", []string{file}); err != nil {
+				return fail("-%s: %v", flag, err)
+			}
+			app.Bundles = append(app.Bundles, bundle.ID)
+		}
+		if !slices.Contains(app.Bundles, app.ID) {
+			return fail("no profile covers %s", app.ID)
 		}
 		return app.write(release + ".ipa")
 	case "android":
@@ -99,6 +116,20 @@ func (w *world) nsgo(cmd run.Cmd) error {
 			return fail("notarization of %s.dmg failed: Invalid\n%s", name, notaryLog)
 		}
 		app.Stapled = true
+		channel, given := flags["channel"]
+		if !given {
+			channel = config.Updates.Channel
+		}
+		skipped := strings.Join(config.Build.SkipInstallers, ",")
+		if systems, given := flags["skip-installers"]; given {
+			skipped = systems
+		}
+		switch {
+		case channel == "store":
+			return app.write(release + ".pkg")
+		case channel == "steam", strings.Contains(skipped, "macos"):
+			return nil
+		}
 		return app.write(release + ".dmg")
 	}
 	return app.write(filepath.Join(flags["output"], name, "app"))

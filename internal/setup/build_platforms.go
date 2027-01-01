@@ -11,7 +11,6 @@ import (
 
 	"github.com/auron-labs/appops/internal/blood"
 	"github.com/auron-labs/appops/internal/config"
-	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/notary"
 	"github.com/auron-labs/appops/internal/nsgo"
 	"github.com/auron-labs/appops/internal/nsh"
@@ -73,20 +72,20 @@ func (e *Env) project() (*project, error) {
 	return nil, fmt.Errorf("say what to build in %s: nsh or nsgo under [build], with that project's directory, or a [build.blood]", config.FileName)
 }
 
-// open returns the project's tool, which runs with env and without the secrets
-// named in unset, or any that open Infisical.
-func (e *Env) open(app *project, env, unset []string) buildTool {
+// open returns the project's tool, which runs with env and without the signing
+// secrets.
+func (e *Env) open(app *project, env []string) buildTool {
 	if app.tool == "Blood" {
-		return e.openBlood(env, unset)
+		return e.openBlood(env)
 	}
-	return e.openMobile(app, env, unset)
+	return e.openMobile(app, env)
 }
 
-func (e *Env) openBlood(env, unset []string) *blood.Project {
+func (e *Env) openBlood(env []string) *blood.Project {
 	cfg := e.Config.Build.Blood
 	p := &blood.Project{
 		Run: e.Run, Dir: e.Config.Dir, OS: e.OS, Desktop: cfg.Desktop,
-		Env: env, Unset: append(unset, infisical.ClientIDVariable, infisical.ClientSecretVariable),
+		Env: env, Unset: e.signingNames(),
 	}
 	if cfg.Web != "" {
 		p.Web = e.Config.Path(cfg.Web)
@@ -107,8 +106,8 @@ func (e *Env) openBlood(env, unset []string) *blood.Project {
 }
 
 // openMobile is open for a project of any tool but Blood.
-func (e *Env) openMobile(app *project, env, unset []string) mobileTool {
-	unset = append(unset, infisical.ClientIDVariable, infisical.ClientSecretVariable)
+func (e *Env) openMobile(app *project, env []string) mobileTool {
+	unset := e.signingNames()
 	if app.tool == "NSGo" {
 		return &nsgo.Project{Run: e.Run, Dir: app.dir, Env: env, Unset: unset}
 	}
@@ -130,13 +129,12 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 	if app.tool == "Blood" {
 		return errors.New("Blood makes no Android app, only an executable or a library: build the bundle with Gradle, and sign it with the secrets that 'appops android setup' stored")
 	}
-	needed := []string{"ANDROID_KEYSTORE_B64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "PLAY_SERVICE_ACCOUNT_B64"}
-	secret, required, err := e.signingSecrets(ctx, "android", needed...)
+	secret, required, err := e.signingSecrets(ctx, "android", androidSecrets...)
 	if err != nil {
 		return err
 	}
 	buildNumber = e.buildNumber(buildNumber)
-	tool := e.openMobile(app, required, needed)
+	tool := e.openMobile(app, required)
 
 	work, err := os.MkdirTemp("", "appops-build-")
 	if err != nil {
@@ -189,7 +187,7 @@ func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err e
 
 	e.Report.Section("macOS build " + buildNumber)
 	key := notary.Key{Path: s.keyPath, ID: s.keyID, IssuerID: s.issuerID}
-	file, err := e.open(app, s.env, s.unset).PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), key, filepath.Join(s.work, "out"))
+	file, err := e.open(app, s.env).PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), key, filepath.Join(s.work, "out"))
 	if err != nil {
 		return err
 	}
@@ -219,7 +217,7 @@ func (e *Env) BuildUnsigned(ctx context.Context, target, buildNumber, output str
 	}
 	buildNumber, output = e.buildNumber(buildNumber), e.Config.Path(output)
 	e.Report.Section(target + " build " + buildNumber)
-	if err := e.open(app, env, nil).Package(ctx, target, buildNumber, output); err != nil {
+	if err := e.open(app, env).Package(ctx, target, buildNumber, output); err != nil {
 		return err
 	}
 	e.Report.Didf("built the %s app in %s", target, output)

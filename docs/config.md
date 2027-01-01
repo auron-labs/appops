@@ -67,9 +67,12 @@ The project that the build commands build. Set one of them at most.
 
 NSGo makes four extensions for iOS, and finds the profile of each
 [`[[ios.extension]]`](#iosextension) by the end of its bundle ID: `.widgets`,
-`.share`, `.Clip` or `.keyboard`. It puts no provisioning profile in a Mac app
-that people download, so `appops macos build` refuses an NSGo project with
-`bundle_id` under [`[macos]`](#macos).
+`.share`, `.Clip` or `.keyboard`. An App Clip or a keyboard with an `id` of its
+own in `nsgo.yaml` has to keep that ending. NSGo puts no provisioning profile in a
+Mac app that people download, so `appops macos build` refuses an NSGo project with
+`bundle_id` under [`[macos]`](#macos). That build always makes a `.dmg`: it ignores
+`build.skip_installers` and `updates.channel` in `nsgo.yaml`, and the app updates
+itself when `updates.key` is set.
 
 #### `[build.blood]`
 
@@ -188,7 +191,9 @@ entitlements = "macos/App.entitlements"
 `[[macos.extension]]` takes the settings of `[[ios.extension]]`, for each
 extension that needs a profile, and its profile is stored as
 `MACOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]` does not apply
-to macOS.
+to macOS. NSH embeds only the app's profile in a Mac app, so an extension's
+`.appex` needs its own inside before `appops macos build` runs, as
+`Contents/embedded.provisionprofile`.
 
 When `[ios]` has the same `bundle_id`, turning on a capability for one platform
 makes the other's profiles invalid. The run says so: run the other platform's
