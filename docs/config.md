@@ -107,6 +107,7 @@ Leave the section out for an app that does not ship on iOS.
 | `testflight_group` | `Internal` | The internal TestFlight group, which gets every build. Its testers are `team.testers` |
 | `secret` | `IOS_PROVISIONING_PROFILE_B64` | The name the app's provisioning profile is stored under |
 | `mygo` | `.` when `mygo.json` or `mygo.config.ts` is beside `appops.toml`, unless [`[build]`](#build) names a project | The directory of the MyGo project that `appops ios build` builds, on a Mac or [on Linux](../README.md#on-linux) |
+| `ldflags` | none | Go linker flags of the MyGo build, which appops passes as `MYGO_LDFLAGS`. A `${NAME}` is filled in from what the build sees, including the `infisical.required` secrets; one that is empty stops the build. Replaces a `MYGO_LDFLAGS` that is already set |
 | `workspace`, `project` | none | The Xcode workspace or project that `appops ios build` builds instead. One of the two, with `scheme` |
 | `scheme` | none | The Xcode scheme of the app |
 

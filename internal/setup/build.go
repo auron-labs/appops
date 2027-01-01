@@ -294,6 +294,13 @@ func (e *Env) buildMyGo(ctx context.Context, s *signing, dir, buildNumber string
 	project := &mygo.Project{Run: e.Run, Dir: dir, Env: s.env, Unset: s.unset}
 	profile := s.profiles[e.Config.IOS.Secret]
 	project.Env = append(project.Env, "APPOPS_IOS_PROFILE="+profile)
+	if e.Config.IOS.LDFlags != "" {
+		flags, err := e.ldflags(s)
+		if err != nil {
+			return err
+		}
+		project.Env = append(project.Env, "MYGO_LDFLAGS="+flags)
+	}
 	restore, err := project.ConfigureIOS(buildNumber, profile)
 	if err != nil {
 		return err
@@ -315,6 +322,32 @@ func (e *Env) buildMyGo(ctx context.Context, s *signing, dir, buildNumber string
 	}
 	e.Report.Didf("uploaded the %s to TestFlight", what)
 	return nil
+}
+
+// ldflags fills in ios.ldflags from what the build sees: the environment
+// without the signing secrets, and the required secrets. An app built with one
+// of them empty would ship broken, so that stops the build.
+func (e *Env) ldflags(s *signing) (string, error) {
+	var unset []string
+	flags := os.Expand(e.Config.IOS.LDFlags, func(name string) string {
+		var value string
+		if !slices.Contains(s.unset, name) {
+			value = os.Getenv(name)
+		}
+		for _, entry := range s.env {
+			if set, ok := strings.CutPrefix(entry, name+"="); ok {
+				value = set
+			}
+		}
+		if value == "" {
+			unset = append(unset, name)
+		}
+		return value
+	})
+	if len(unset) > 0 {
+		return "", fmt.Errorf("ios.ldflags in %s uses %s, which the build does not have: list it under infisical.required and run 'appops ios setup', or set it in the environment", config.FileName, strings.Join(unset, ", "))
+	}
+	return flags, nil
 }
 
 // profilePaths is where the profile of each of a platform's targets is, by its

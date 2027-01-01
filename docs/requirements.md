@@ -131,6 +131,9 @@ change to it replaces both profiles.
 - **MyGo** takes the build number and profile only from its configuration, so
   `mygo.json` is changed while it builds and then put back. A `mygo.config.ts`
   reads them from `APPOPS_BUILD_NUMBER` and `APPOPS_IOS_PROFILE`.
+- **Linker flags**: `ios.ldflags` reaches a MyGo build as `MYGO_LDFLAGS`, with
+  each `${NAME}` filled in from the build's environment. An empty one stops the
+  build before it starts, so that no app ships without a setting.
 - **NSH** takes the identity, every profile and the build number as arguments. It
   uploads with `--no-wait`: without it, `nsh publish ios` goes on to edit the App
   Store version and listing. It finds the app by `ASC_APP_ID`, which its build

@@ -318,6 +318,17 @@ appops reads Infisical, it also gets the secrets named under `required`. Files
 the build needs from a secret, such as a `GoogleService-Info.plist`, have to be
 in place before.
 
+A phone has no environment to read settings from. To compile them into a MyGo
+app, list the secrets under `required` and name them in `ldflags`:
+
+```toml
+[infisical]
+required = ["API_URL"]
+
+[ios]
+ldflags = "-X example/api.BaseURL=${API_URL}"
+```
+
 ### On Linux
 
 A MyGo iOS app also builds on Linux, with

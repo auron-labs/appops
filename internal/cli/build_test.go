@@ -115,6 +115,39 @@ func TestIOSBuildRunsMyGoWithTheSecretsOfAJob(t *testing.T) {
 	left()
 }
 
+func TestIOSBuildLinksTheSecretsIntoMyGo(t *testing.T) {
+	w := newWorld(t)
+	config := strings.Replace(omnom, "name =", "ldflags = \"-X app/api.BaseURL=${API_URL}\"\nname =", 1)
+	config = strings.Replace(config, "[infisical]\n", "[infisical]\nrequired = [\"API_URL\"]\n", 1)
+	dir := project(t, config)
+	writeFiles(t, dir, map[string]string{"mygo.json": `{"name": "Omnom", "identifier": "com.auronlabs.omnom"}`})
+	t.Setenv("API_URL", "")
+	w.folders["app-project|prod|/testflight"] = map[string]string{"API_URL": "https://omnom.example/api"}
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	left := mac(t, w)
+
+	if out, err := appops(w, dir, "ios", "build"); err != nil {
+		t.Fatalf("ios build: %v\n%s", err, out)
+	}
+	if got, want := w.buildEnv["MYGO_LDFLAGS"], "-X app/api.BaseURL=https://omnom.example/api"; got != want {
+		t.Errorf("MYGO_LDFLAGS = %q, want %q", got, want)
+	}
+	left()
+
+	delete(w.folders["app-project|prod|/testflight"], "API_URL")
+	w.uploads = nil
+	_, err := appops(w, dir, "ios", "build")
+	if err == nil || !strings.Contains(err.Error(), "uses API_URL") {
+		t.Errorf("want the unset secret named, got %v", err)
+	}
+	if len(w.uploads) != 0 {
+		t.Errorf("uploaded a build without its address: %v", w.uploads)
+	}
+	left()
+}
+
 func TestIOSBuildSignsMyGoWithFilesOnLinux(t *testing.T) {
 	for name, content := range map[string]string{
 		"mygo.json":      `{"name": "Omnom", "identifier": "com.auronlabs.omnom"}`,
@@ -188,6 +221,7 @@ func TestIOSBuildSaysWhatItCannotBuild(t *testing.T) {
 		"tvOS with MyGo":       {strings.Replace(omnom, "name =", "mygo = \"app\"\nname =", 1) + "\n[tvos]\n", "MyGo builds no tvOS app"},
 		"iOS with Blood":       {omnom + "\n[build.blood]\nios = \"ios/build.sh\"\n", "Xcode project that links it"},
 		"tvOS with NSH":        {omnom + "\n[tvos]\n\n[build]\nnsh = \"app\"\n", "no tvOS app with NSH"},
+		"ldflags with Xcode":   {strings.Replace(omnom, "name =", "project = \"A.xcodeproj\"\nscheme = \"A\"\nldflags = \"-s\"\nname =", 1), "not an Xcode one"},
 		"two kinds of project": {strings.Replace(omnom, "name =", "mygo = \"app\"\nscheme = \"A\"\nname =", 1), "not both"},
 	} {
 		t.Run(name, func(t *testing.T) {

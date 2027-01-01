@@ -113,7 +113,10 @@ type IOS struct {
 	// Workspace or Project, with Scheme, name an Xcode build instead. They win
 	// over [build]. With none of them set, a mygo.json or mygo.config.ts beside
 	// appops.toml means MyGo.
-	MyGo      string `toml:"mygo"`
+	MyGo string `toml:"mygo"`
+	// LDFlags are the Go linker flags of a MyGo build. A ${NAME} in them is
+	// filled in from the build's environment.
+	LDFlags   string `toml:"ldflags"`
 	Workspace string `toml:"workspace"`
 	Project   string `toml:"project"`
 	Scheme    string `toml:"scheme"`
@@ -371,6 +374,9 @@ func (p *Project) validate() error {
 		}
 		if i.MyGo != "" && (i.Workspace != "" || i.Project != "" || i.Scheme != "") {
 			return fail("[ios] takes mygo, or workspace or project with scheme, not both")
+		}
+		if i.LDFlags != "" && (i.Workspace != "" || i.Project != "") {
+			return fail("[ios] ldflags is for a MyGo build, not an Xcode one")
 		}
 	}
 	if m := p.MacOS; m != nil {
