@@ -89,7 +89,7 @@ func noSigningFiles(t *testing.T) (left func()) {
 }
 
 func TestIOSBuildUploadsTheAppOfEachTool(t *testing.T) {
-	eachTool(t, func(t *testing.T, w *world, dir, _ string) {
+	eachTool(t, func(t *testing.T, w *world, dir, tool string) {
 		left := mac(t, w)
 
 		out, err := appops(w, dir, "ios", "build", "--build-number", "42")
@@ -114,6 +114,16 @@ func TestIOSBuildUploadsTheAppOfEachTool(t *testing.T) {
 			t.Errorf("uploads = %v", w.uploads)
 		}
 		left()
+
+		if tool == "nsh" {
+			// NSH would miss it only once the app is built.
+			t.Setenv("ASC_APP_ID", "")
+			w.buildEnv = nil
+			if _, err := appops(w, dir, "ios", "build"); err == nil || !strings.Contains(err.Error(), "ASC_APP_ID not set") || w.buildEnv != nil {
+				t.Errorf("want it to ask for the app ID before it builds, got %v", err)
+			}
+			left()
+		}
 
 		w.goos = "linux"
 		if _, err := appops(w, dir, "ios", "build"); err == nil || !strings.Contains(err.Error(), "needs a Mac") {
@@ -191,9 +201,31 @@ func TestMacOSBuildWritesANotarizedArchive(t *testing.T) {
 	})
 }
 
+func TestNoBuildSeesTheSigningSecretsOfItsJob(t *testing.T) {
+	eachTool(t, func(t *testing.T, w *world, dir, _ string) {
+		mac(t, w)
+		stored := w.folders["app-project|prod|/testflight"]
+		for name, value := range stored {
+			t.Setenv(name, value)
+		}
+		w.noInfisicalCLI = true
+		for _, platform := range []string{"ios", "android", "macos", "web"} {
+			if out, err := appops(w, dir, platform, "build"); err != nil {
+				t.Fatalf("%s build: %v\n%s", platform, err, out)
+			}
+			for name := range stored {
+				identifier := name == "ASC_APP_ID" || name == "APPLE_TEAM_ID" || name == "IOS_BUNDLE_ID"
+				if w.buildEnv[name] != "" && name != "API_URL" && !identifier {
+					t.Errorf("the %s build saw %s", platform, name)
+				}
+			}
+		}
+	})
+}
+
 func TestMacOSBuildEmbedsTheProfileOfABundleID(t *testing.T) {
 	w := newWorld(t)
-	dir := project(t, omnom+"\n[macos]\nbundle_id = \"com.auronlabs.omnom.mac\"\n\n[build]\nnsh = \".\"\n")
+	dir := project(t, omnom+"\n[macos]\nbundle_id = \"com.auronlabs.omnom.mac\"\n\n[[macos.extension]]\nbundle_id = \"com.auronlabs.omnom.mac.share\"\n\n[build]\nnsh = \".\"\n")
 	writeFiles(t, dir, map[string]string{"nsh.json": `{"name": "Omnom", "id": "com.auronlabs.omnom"}`})
 	w.issueDeveloperID(requestDeveloperID(t, w, dir))
 	if out, err := appops(w, dir, "macos", "setup"); err != nil {

@@ -22,6 +22,9 @@ import (
 // certificate.
 const distribution = "IOS_DISTRIBUTION"
 
+// androidSecrets sign an Android app and release it to Google Play.
+var androidSecrets = []string{"ANDROID_KEYSTORE_B64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "PLAY_SERVICE_ACCOUNT_B64"}
+
 // signing is what a build signs and uploads with while its run lasts.
 type signing struct {
 	work     string
@@ -29,7 +32,7 @@ type signing struct {
 	keyPath  string
 	keyID    string
 	issuerID string
-	appID    string // of the App Store Connect record, or "" when it is not stored
+	appID    string // of the App Store Connect record, when the build needs it
 	// profiles holds the installed profile of each target, by the name of its
 	// secret.
 	profiles map[string]string
@@ -68,7 +71,11 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	}
 	buildNumber = e.buildNumber(buildNumber)
 
-	s, cleanup, err := e.prepareSigning(ctx, distribution, platforms)
+	var extra []string
+	if app != nil && app.tool == "NSH" {
+		extra = []string{"ASC_APP_ID"}
+	}
+	s, cleanup, err := e.prepareSigning(ctx, distribution, platforms, extra...)
 	if err != nil {
 		return err
 	}
@@ -146,6 +153,25 @@ func (e *Env) signingSecrets(ctx context.Context, platform string, needed ...str
 	return secret, e.requiredEnv(secret), nil
 }
 
+// signingNames are the names of every secret that signs or uploads, and of the
+// credentials that open the folder they are in. A build tool gets none of them,
+// whatever it builds: a job may have them all in its environment.
+func (e *Env) signingNames() []string {
+	names := []string{
+		infisical.ClientIDVariable, infisical.ClientSecretVariable,
+		"ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64",
+		distribution + "_P12_B64", distribution + "_P12_PASSWORD",
+		developerID + "_P12_B64", developerID + "_P12_PASSWORD",
+	}
+	names = append(names, androidSecrets...)
+	for _, platform := range []config.Platform{config.PlatformIOS, config.PlatformTVOS, config.PlatformMacOS} {
+		for _, target := range e.Config.Targets(platform) {
+			names = append(names, target.Secret)
+		}
+	}
+	return names
+}
+
 func missing(names []string, secret func(string) string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return secret(name) != "" })
 }
@@ -165,17 +191,18 @@ func (e *Env) requiredEnv(secret func(string) string) []string {
 // prepareSigning puts the certificate whose secrets start with prefix, the
 // platforms' profiles and the API key in place, from the environment or else
 // from Infisical: in a keychain and where Xcode reads them on a Mac, and as files
-// for MyGo on Linux. cleanup removes them.
-func (e *Env) prepareSigning(ctx context.Context, prefix string, platforms []config.Platform) (s *signing, cleanup func() error, err error) {
+// for MyGo on Linux. cleanup removes them. extra names what else the build needs.
+func (e *Env) prepareSigning(ctx context.Context, prefix string, platforms []config.Platform, extra ...string) (s *signing, cleanup func() error, err error) {
 	targets := make([]config.Signed, 0, len(platforms))
 	for _, platform := range platforms {
 		targets = append(targets, e.Config.Targets(platform)...)
 	}
-	needed := make([]string, 0, 5+len(targets))
+	needed := make([]string, 0, 5+len(targets)+len(extra))
 	needed = append(needed, prefix+"_P12_B64", prefix+"_P12_PASSWORD", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY_B64")
 	for _, target := range targets {
 		needed = append(needed, target.Secret)
 	}
+	needed = append(needed, extra...)
 
 	secret, required, err := e.signingSecrets(ctx, string(platforms[0]), needed...)
 	if err != nil {
@@ -186,11 +213,9 @@ func (e *Env) prepareSigning(ctx context.Context, prefix string, platforms []con
 	if err != nil {
 		return nil, nil, fmt.Errorf("making a directory for the signing files: %w", err)
 	}
-	// The build tool gets the secrets the project says it needs, and none that
-	// sign or that open the folder of the ones that do.
 	s = &signing{
 		work: work, profiles: map[string]string{}, appID: secret("ASC_APP_ID"),
-		env: required, unset: append(needed, infisical.ClientIDVariable, infisical.ClientSecretVariable),
+		env: required, unset: e.signingNames(),
 	}
 
 	var chain *keychain.Keychain
@@ -300,7 +325,7 @@ func (e *Env) profilePaths(s *signing, platform config.Platform) map[string]stri
 }
 
 func (e *Env) buildIOS(ctx context.Context, s *signing, app *project, buildNumber string) error {
-	tool := e.open(app, s.env, s.unset)
+	tool := e.open(app, s.env)
 	e.Report.Section("iOS build " + buildNumber)
 	ipa, err := tool.PackageIOS(ctx, e.Config.IOS.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformIOS), filepath.Join(s.work, "out"))
 	if err != nil {

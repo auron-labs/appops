@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"github.com/auron-labs/appops/internal/config"
-	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/notary"
 	"github.com/auron-labs/appops/internal/nsgo"
 	"github.com/auron-labs/appops/internal/nsh"
@@ -64,10 +63,10 @@ func (e *Env) project() (*project, error) {
 	return nil, fmt.Errorf("say what to build in %s: nsh or nsgo under [build], with that project's directory", config.FileName)
 }
 
-// open returns the project's tool, which runs with env and without the secrets
-// named in unset, or any that open Infisical.
-func (e *Env) open(app *project, env, unset []string) buildTool {
-	unset = append(unset, infisical.ClientIDVariable, infisical.ClientSecretVariable)
+// open returns the project's tool, which runs with env and without the signing
+// secrets.
+func (e *Env) open(app *project, env []string) buildTool {
+	unset := e.signingNames()
 	if app.tool == "NSGo" {
 		return &nsgo.Project{Run: e.Run, Dir: app.dir, Env: env, Unset: unset}
 	}
@@ -86,13 +85,12 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 	if err != nil {
 		return err
 	}
-	needed := []string{"ANDROID_KEYSTORE_B64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "PLAY_SERVICE_ACCOUNT_B64"}
-	secret, required, err := e.signingSecrets(ctx, "android", needed...)
+	secret, required, err := e.signingSecrets(ctx, "android", androidSecrets...)
 	if err != nil {
 		return err
 	}
 	buildNumber = e.buildNumber(buildNumber)
-	tool := e.open(app, required, needed)
+	tool := e.open(app, required)
 
 	work, err := os.MkdirTemp("", "appops-build-")
 	if err != nil {
@@ -145,7 +143,7 @@ func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err e
 
 	e.Report.Section("macOS build " + buildNumber)
 	key := notary.Key{Path: s.keyPath, ID: s.keyID, IssuerID: s.issuerID}
-	file, err := e.open(app, s.env, s.unset).PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), key, filepath.Join(s.work, "out"))
+	file, err := e.open(app, s.env).PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), key, filepath.Join(s.work, "out"))
 	if err != nil {
 		return err
 	}
@@ -175,7 +173,7 @@ func (e *Env) BuildUnsigned(ctx context.Context, target, buildNumber, output str
 	}
 	buildNumber, output = e.buildNumber(buildNumber), e.Config.Path(output)
 	e.Report.Section(target + " build " + buildNumber)
-	if err := e.open(app, env, nil).Package(ctx, target, buildNumber, output); err != nil {
+	if err := e.open(app, env).Package(ctx, target, buildNumber, output); err != nil {
 		return err
 	}
 	e.Report.Didf("built the %s app in %s", target, output)

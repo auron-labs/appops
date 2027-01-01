@@ -242,7 +242,19 @@ func detectProject(dir string) (app, error) {
 		if err := file.decode(data, &project); err != nil {
 			return app{}, fmt.Errorf("%s: %w", file.name, err)
 		}
-		return app{Name: project.Name, IOS: project.ID, Android: project.ID}, nil
+		return app{Name: project.Name, IOS: project.ID, Android: androidID(project.ID)}, nil
 	}
 	return app{}, nil
+}
+
+// androidID is the package name of an app whose bundle ID has a hyphen, or a part
+// that starts with a digit: Android allows neither. It is the one NSH derives.
+func androidID(id string) string {
+	parts := strings.Split(strings.ReplaceAll(id, "-", "_"), ".")
+	for i, part := range parts {
+		if part != "" && part[0] >= '0' && part[0] <= '9' {
+			parts[i] = "a" + part
+		}
+	}
+	return strings.Join(parts, ".")
 }
