@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -113,4 +114,16 @@ func OpenURL(ctx context.Context, r Runner, url string) error {
 	}
 	_, err := r.Run(ctx, cmd)
 	return err
+}
+
+// Built returns the one file that a build tool wrote under a name of its own.
+func Built(pattern string) (string, error) {
+	files, err := filepath.Glob(pattern)
+	if err != nil {
+		return "", fmt.Errorf("finding the build: %w", err)
+	}
+	if len(files) != 1 {
+		return "", fmt.Errorf("the build has %d %s files, not one", len(files), filepath.Base(pattern))
+	}
+	return files[0], nil
 }

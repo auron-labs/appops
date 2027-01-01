@@ -38,6 +38,7 @@ It also builds and releases the app with the tool the project uses:
 | Xcode | [yes](#build-and-upload-to-testflight) | [yes](#build-and-upload-to-testflight) | | | |
 | [MyGo](https://github.com/auron-labs/mygo) | [yes](#build-and-upload-to-testflight), also [on Linux](#on-linux) | | | | |
 | [NSH](https://nsh.dev) | [yes](#build-and-upload-to-testflight) | | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) |
+| [NSGo](https://nsgo.dev) | [yes](#build-and-upload-to-testflight) | | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) |
 
 Any other build tool can use the same secrets
 [in a workflow](#use-the-secrets-in-a-workflow).
@@ -122,9 +123,10 @@ your platform from the
 Run these in the app's repository, which must be linked to the app's Infisical
 project (`infisical init`).
 
-1. Write the configuration. In a [MyGo](https://github.com/auron-labs/mygo)
-   or [NSH](https://nsh.dev) project the identifier and name come from
-   `mygo.json` or `nsh.json`; anywhere else, pass them:
+1. Write the configuration. In a [MyGo](https://github.com/auron-labs/mygo),
+   [NSH](https://nsh.dev) or [NSGo](https://nsgo.dev) project the identifier and
+   name come from `mygo.json`, `nsh.json` or `nsgo.yaml`; anywhere else, pass
+   them:
 
    ```sh
    appops init
@@ -244,9 +246,15 @@ appops ios build
 
 A [MyGo](https://github.com/auron-labs/mygo) project with `mygo.json` or
 `mygo.config.ts` beside `appops.toml` needs nothing more; appops runs the
-`go tool mygo` that its `go.mod` pins. Nor does an [NSH](https://nsh.dev) project
-with `nsh.json` beside it; appops runs the `nsh` on your `PATH`, which has to be
-0.10.0 or later. Otherwise, say what to build:
+`go tool mygo` that its `go.mod` pins. Nor does one of these beside it:
+
+- An [NSH](https://nsh.dev) project, with `nsh.json`. appops runs the `nsh` on
+  your `PATH`, which has to be 0.10.0 or later.
+- An [NSGo](https://nsgo.dev) project, with `nsgo.yaml`. appops runs the
+  `go tool nsgo` that its `go.mod` pins, which has to be 0.6.0 or later, and waits
+  until Apple has processed the build.
+
+Otherwise, say what to build:
 
 ```toml
 [ios]
@@ -256,9 +264,9 @@ mygo = "packages/mobile"
 # workspace = "Example.xcworkspace"  # or project = "Example.xcodeproj"
 # scheme = "Example"
 
-# An NSH project in another directory:
+# An NSH or NSGo project in another directory:
 # [build]
-# nsh = "apps/mobile"
+# nsh = "apps/mobile"   # or nsgo = "apps/mobile"
 
 # The tvOS app, from the same workspace or project.
 # [tvos]
@@ -299,8 +307,8 @@ The build number is the minutes since 1970, so that each upload has a higher one
 than the last; `--build-number` sets another. The version stays the project's.
 For MyGo, appops sets the number in `mygo.json` while it builds and puts the
 file back. A `mygo.config.ts` has to read it itself, as
-`ios: { buildNumber: process.env.APPOPS_BUILD_NUMBER }`. NSH takes the number,
-and the bundle ID in `appops.toml`, over the ones in `nsh.json`.
+`ios: { buildNumber: process.env.APPOPS_BUILD_NUMBER }`. NSH and NSGo take the
+number, and the bundle ID in `appops.toml`, over the ones in their own files.
 
 The build sees the environment appops runs in, without the signing secrets. When
 appops reads Infisical, it also gets the secrets named under `required`. Files
@@ -311,7 +319,7 @@ in place before.
 
 A MyGo iOS app also builds on Linux, with
 [apple-cross-action](https://github.com/ShintoKosei/apple-cross-action/tree/v2)
-v2 and MyGo 0.23.0 or later. NSH and Xcode projects and tvOS apps need a Mac,
+v2 and MyGo 0.23.0 or later. Every other project needs a Mac, as tvOS apps do,
 and MyGo lists [what else does](https://github.com/auron-labs/mygo/blob/main/docs/mobile/building.md#building-for-ios-on-linux).
 `appops ios setup` is the same, and so are the secrets.
 
@@ -351,8 +359,9 @@ ios: {
 
 ## Build for the other platforms
 
-An [NSH](https://nsh.dev) project, beside `appops.toml` or named by `nsh` under
-[`[build]`](docs/config.md#build), also builds for the other platforms:
+An [NSH](https://nsh.dev) or [NSGo](https://nsgo.dev) project, beside
+`appops.toml` or named under [`[build]`](docs/config.md#build), also builds for
+the other platforms:
 
 ```sh
 appops android build
@@ -362,11 +371,11 @@ appops web build
 
 | Command | Runs on | Does |
 | --- | --- | --- |
-| `appops android build` | Where NSH builds for Android | Signs the bundle with the upload keystore, writes the `.aab` and releases it to Google Play's `internal` track, or the one `--track` names |
-| `appops macos build` | A Mac with Xcode | Builds for Apple silicon and Intel, signs with the Developer ID, has Apple notarize the app and writes it as a `.zip` |
+| `appops android build` | Where the tool builds for Android | Signs the bundle with the upload keystore, writes the `.aab` and releases it to Google Play's `internal` track, or the one `--track` names |
+| `appops macos build` | A Mac with Xcode | Builds for Apple silicon and Intel, signs with the Developer ID, has Apple notarize the app and writes it as a `.zip`, or a `.dmg` with NSGo |
 | `appops web build` | Anywhere | Writes the website |
-| `appops linux build` | Linux | Writes the app, unsigned |
-| `appops windows build` | Windows | Writes the app, unsigned |
+| `appops linux build` | Linux, or anywhere with NSGo | Writes the app, unsigned |
+| `appops windows build` | Windows, or anywhere with NSGo | Writes the app, and with NSGo its installer, unsigned |
 
 They write to `dist` beside `appops.toml`, or to `--output`. The build number
 works as for `appops ios build`.

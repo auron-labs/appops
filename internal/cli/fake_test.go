@@ -307,6 +307,9 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 	case "plutil":
 		return w.plutil(cmd.Args)
 	case "go":
+		if len(cmd.Args) > 1 && cmd.Args[1] == "nsgo" {
+			return nil, w.nsgo(cmd)
+		}
 		return nil, w.mygo(cmd)
 	case "git":
 		return []byte("git@github.com:auron-labs/omnom.git\n"), nil

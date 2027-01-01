@@ -39,27 +39,49 @@ func readApp(path string) (app fakeApp, err error) {
 	return app, json.Unmarshal(data, &app)
 }
 
-// signedFor returns the bundle IDs that the profile files cover, all of which
-// have to be active and of one kind.
-func (w *world) signedFor(kind string, files []string) ([]string, error) {
-	var bundles []string
+// codesign signs the app, whose extensions are the bundles that the other
+// profile files cover. They all have to be active and of one kind.
+func (w *world) codesign(app *fakeApp, identity, kind string, files []string) error {
+	if w.goos != "darwin" || !w.signsWith(identity) {
+		return fmt.Errorf("codesign failed: %s: no identity found", identity)
+	}
 	for _, file := range files {
 		id, err := os.ReadFile(file)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		i := slices.IndexFunc(w.profiles, func(p *profile) bool { return p.id == string(id) && p.kind == kind && p.state == "ACTIVE" })
 		if i < 0 {
-			return nil, fmt.Errorf("%s is not a valid %s profile", file, kind)
+			return fmt.Errorf("%s is not a valid %s profile", file, kind)
 		}
 		for identifier, resource := range w.bundleIDs {
 			if resource == w.profiles[i].bundle {
-				bundles = append(bundles, identifier)
+				app.Bundles = append(app.Bundles, identifier)
 			}
 		}
 	}
-	slices.Sort(bundles)
-	return bundles, nil
+	slices.Sort(app.Bundles)
+	if len(files) > 0 && !slices.Contains(app.Bundles, app.ID) {
+		return fmt.Errorf("no profile covers %s", app.ID)
+	}
+	return nil
+}
+
+// upload is App Store Connect taking an .ipa.
+func (w *world) upload(ipa, keyFile, keyID, issuer string) error {
+	key, err := os.ReadFile(keyFile)
+	if err != nil || !strings.Contains(string(key), "PRIVATE KEY") || keyID != "KEY123" || issuer != "issuer-1" {
+		return errors.New("App Store Connect HTTP 401")
+	}
+	app, err := readApp(ipa)
+	if err != nil {
+		return err
+	}
+	if w.apps[app.ID] == "" {
+		return errors.New("no app record for " + app.ID)
+	}
+	w.uploads = append(w.uploads, "ios "+app.Build)
+	return nil
 }
 
 // opensKeystore reports whether the password and the alias open the keystore.
@@ -120,21 +142,12 @@ func (w *world) nsh(cmd run.Cmd) error {
 			if flags["no-wait"] == "" {
 				w.t.Error("nsh publish ios would go on to edit the App Store version")
 			}
-			ipa, err := readApp(words[2])
-			if err != nil {
-				return fail("%v", err)
-			}
-			if _, err := os.ReadFile(w.buildEnv["NSH_APP_STORE_PRIVATE_KEY"]); err != nil || w.buildEnv["NSH_APP_STORE_KEY_ID"] != "KEY123" || w.buildEnv["NSH_APP_STORE_ISSUER_ID"] != "issuer-1" {
-				return fail("App Store Connect HTTP 401")
-			}
-			appID, given := w.buildEnv["NSH_APP_STORE_APP_ID"]
-			if !given {
+			if ipa, err := readApp(words[2]); err != nil || w.buildEnv["NSH_APP_STORE_APP_ID"] != w.apps[ipa.ID] {
 				return fail("set the app's Apple ID in nsh.json `store.ios.appId`, or give --app-id")
 			}
-			if appID != w.apps[ipa.ID] {
-				return fail("the app ID `%s` is not the app's", appID)
+			if err := w.upload(words[2], w.buildEnv["NSH_APP_STORE_PRIVATE_KEY"], w.buildEnv["NSH_APP_STORE_KEY_ID"], w.buildEnv["NSH_APP_STORE_ISSUER_ID"]); err != nil {
+				return fail("%v", err)
 			}
-			w.uploads = append(w.uploads, "ios "+ipa.Build)
 			return nil
 		case "android":
 			if aab, err := readApp(words[2]); err != nil || aab.ID != flags["package"] {
@@ -164,14 +177,8 @@ func (w *world) nsh(cmd run.Cmd) error {
 	out := filepath.Join(flags["out"], config.Name)
 	switch target := flags["target"]; target {
 	case "ios":
-		if w.goos != "darwin" || !w.signsWith(flags["sign"]) {
-			return fail("codesign failed: %s: no identity found", flags["sign"])
-		}
-		if app.Bundles, err = w.signedFor("IOS_APP_STORE", profiles); err != nil {
+		if err := w.codesign(&app, flags["sign"], "IOS_APP_STORE", profiles); err != nil {
 			return fail("%v", err)
-		}
-		if !slices.Contains(app.Bundles, app.ID) {
-			return fail("no profile covers %s", app.ID)
 		}
 		return app.write(out + ".ipa")
 	case "android":
@@ -183,10 +190,7 @@ func (w *world) nsh(cmd run.Cmd) error {
 		}
 		return app.write(out + ".aab")
 	case "macos":
-		if w.goos != "darwin" || !w.signsWith(flags["sign"]) {
-			return fail("codesign failed: %s: no identity found", flags["sign"])
-		}
-		if app.Bundles, err = w.signedFor("MAC_APP_DIRECT", profiles); err != nil {
+		if err := w.codesign(&app, flags["sign"], "MAC_APP_DIRECT", profiles); err != nil {
 			return fail("%v", err)
 		}
 		return app.write(filepath.Join(out+".app", "Contents", "Info.plist"))
@@ -207,6 +211,27 @@ func (w *world) ditto(args []string) error {
 	return app.write(args[len(args)-1])
 }
 
+// notaryLog is Apple's reason for a rejection.
+const notaryLog = `{"issues": [{"message": "The signature does not include a secure timestamp."}]}`
+
+// checkNotaryKey is Apple's notary service taking an API key.
+func checkNotaryKey(keyFile, keyID, issuer string) error {
+	key, err := os.ReadFile(keyFile)
+	if err != nil || !strings.Contains(string(key), "PRIVATE KEY") || keyID != "KEY123" || issuer != "issuer-1" {
+		return errors.New("HTTP status code: 401")
+	}
+	return nil
+}
+
+// notarize reports whether Apple notarizes the app.
+func (w *world) notarize(app fakeApp) bool {
+	if w.notaryRejects {
+		return false
+	}
+	w.notarized = append(w.notarized, app.ID+" "+app.Build)
+	return true
+}
+
 // xcrun runs Apple's notary tools.
 func (w *world) xcrun(cmd run.Cmd) ([]byte, error) {
 	words, flags := parse(cmd.Args)
@@ -218,21 +243,19 @@ func (w *world) xcrun(cmd run.Cmd) ([]byte, error) {
 	case "notarytool store-credentials":
 		return w.storeNotaryKey(strings.Join(words, " "), flags)
 	case "notarytool submit", "notarytool log":
-		key, err := os.ReadFile(flags["key"])
-		if err != nil || !strings.Contains(string(key), "PRIVATE KEY") || flags["key-id"] != "KEY123" || flags["issuer"] != "issuer-1" {
-			return fail("HTTP status code: 401. Unauthenticated.")
+		if err := checkNotaryKey(flags["key"], flags["key-id"], flags["issuer"]); err != nil {
+			return fail("%v", err)
 		}
 		if words[1] == "log" {
-			return []byte(`{"issues": [{"message": "The signature does not include a secure timestamp."}]}`), nil
+			return []byte(notaryLog), nil
 		}
 		app, err := readApp(words[2])
 		if err != nil {
 			return fail("%v", err)
 		}
-		if w.notaryRejects {
+		if !w.notarize(app) {
 			return []byte(`{"id": "submission-1", "status": "Invalid", "message": "Processing complete"}`), nil
 		}
-		w.notarized = append(w.notarized, app.ID+" "+app.Build)
 		return []byte(`{"id": "submission-1", "status": "Accepted", "message": "Processing complete"}`), nil
 	case "stapler staple":
 		path := filepath.Join(words[2], "Contents", "Info.plist")

@@ -7,11 +7,72 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/auron-labs/appops/internal/config"
+	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/notary"
+	"github.com/auron-labs/appops/internal/nsgo"
+	"github.com/auron-labs/appops/internal/nsh"
 )
+
+// buildTool packages and publishes an app for every platform but tvOS. Profiles
+// are paths by the bundle ID of their target.
+type buildTool interface {
+	// Package builds the app for a target that appops does not sign: web,
+	// linux or windows.
+	Package(ctx context.Context, target, buildNumber, out string) error
+	PackageIOS(ctx context.Context, bundleID, buildNumber, identity string, profiles map[string]string, out string) (ipa string, err error)
+	PublishIOS(ctx context.Context, ipa, appID, keyPath, keyID, issuerID string) error
+	PackageAndroid(ctx context.Context, pkg, buildNumber, keystore, alias, password, out string) (aab string, err error)
+	PublishAndroid(ctx context.Context, aab, pkg, track, serviceAccountPath string) error
+	// PackageMacOS returns the file for people to download, with the app signed
+	// and notarized.
+	PackageMacOS(ctx context.Context, bundleID, buildNumber, identity string, profiles map[string]string, key notary.Key, out string) (file string, err error)
+}
+
+// project is an app that a buildTool builds.
+type project struct {
+	tool string
+	dir  string
+}
+
+// findProject returns the project under [build], or the one beside appops.toml,
+// or nil.
+func (e *Env) findProject() *project {
+	build := e.Config.Build
+	switch {
+	case build.NSH != "":
+		return &project{"NSH", e.Config.Path(build.NSH)}
+	case build.NSGo != "":
+		return &project{"NSGo", e.Config.Path(build.NSGo)}
+	case e.hasFile("nsh.json"):
+		return &project{"NSH", e.Config.Dir}
+	case e.hasFile("nsgo.yaml"):
+		return &project{"NSGo", e.Config.Dir}
+	}
+	return nil
+}
+
+// project is the one that every platform except iOS and tvOS is built from.
+func (e *Env) project() (*project, error) {
+	if app := e.findProject(); app != nil {
+		return app, nil
+	}
+	if e.isMyGo() {
+		return nil, errors.New("appops builds only the iOS app of a MyGo project: use 'go tool mygo build' for the others")
+	}
+	return nil, fmt.Errorf("say what to build in %s: nsh or nsgo under [build], with that project's directory", config.FileName)
+}
+
+// open returns the project's tool, which runs with env and without the secrets
+// named in unset, or any that open Infisical.
+func (e *Env) open(app *project, env, unset []string) buildTool {
+	unset = append(unset, infisical.ClientIDVariable, infisical.ClientSecretVariable)
+	if app.tool == "NSGo" {
+		return &nsgo.Project{Run: e.Run, Dir: app.dir, Env: env, Unset: unset}
+	}
+	return &nsh.Project{Run: e.Run, Dir: app.dir, Env: env, Unset: unset}
+}
 
 // BuildAndroid builds the app's bundle, signed with the upload keystore, into
 // the output directory and releases it to a track of Google Play. The signing
@@ -21,7 +82,7 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 	if cfg == nil {
 		return fmt.Errorf("%s has no [android]", config.FileName)
 	}
-	project, err := e.project()
+	app, err := e.project()
 	if err != nil {
 		return err
 	}
@@ -31,7 +92,7 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 		return err
 	}
 	buildNumber = e.buildNumber(buildNumber)
-	project.Env, project.Unset = required, append(project.Unset, needed...)
+	tool := e.open(app, required, needed)
 
 	work, err := os.MkdirTemp("", "appops-build-")
 	if err != nil {
@@ -44,7 +105,7 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 	}
 
 	e.Report.Section("Android build " + buildNumber)
-	aab, err := project.PackageAndroid(ctx, cfg.Package, buildNumber, keystore, secret("ANDROID_KEY_ALIAS"), secret("ANDROID_KEYSTORE_PASSWORD"), filepath.Join(work, "out"))
+	aab, err := tool.PackageAndroid(ctx, cfg.Package, buildNumber, keystore, secret("ANDROID_KEY_ALIAS"), secret("ANDROID_KEYSTORE_PASSWORD"), filepath.Join(work, "out"))
 	if err != nil {
 		return err
 	}
@@ -54,7 +115,7 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 		return err
 	}
 	e.Report.Didf("built %s", kept)
-	if err := project.PublishAndroid(ctx, kept, cfg.Package, track, account); err != nil {
+	if err := tool.PublishAndroid(ctx, aab, cfg.Package, track, account); err != nil {
 		return fmt.Errorf("%w\nThe signed bundle is at %s. Upload an app's first one by hand, in Play Console", err, kept)
 	}
 	e.Report.Didf("released the Android build %s to the %s track", buildNumber, track)
@@ -62,13 +123,13 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 }
 
 // BuildMacOS builds the app for people to download, signed with the Developer
-// ID and notarized, as a .zip file in the output directory.
+// ID and notarized, as a .zip or .dmg file in the output directory.
 func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err error) {
 	cfg := e.Config.MacOS
 	if cfg == nil {
 		return fmt.Errorf("%s has no [macos]", config.FileName)
 	}
-	project, err := e.project()
+	app, err := e.project()
 	if err != nil {
 		return err
 	}
@@ -81,18 +142,14 @@ func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err e
 		return err
 	}
 	defer func() { err = errors.Join(err, cleanup()) }()
-	project.Env, project.Unset = s.env, s.unset
 
 	e.Report.Section("macOS build " + buildNumber)
-	app, err := project.PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), filepath.Join(s.work, "out"))
+	key := notary.Key{Path: s.keyPath, ID: s.keyID, IssuerID: s.issuerID}
+	file, err := e.open(app, s.env, s.unset).PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), key, filepath.Join(s.work, "out"))
 	if err != nil {
 		return err
 	}
-	zip := strings.TrimSuffix(app, ".app") + ".zip"
-	if err := notary.Archive(ctx, e.Run, notary.Key{Path: s.keyPath, ID: s.keyID, IssuerID: s.issuerID}, app, zip); err != nil {
-		return err
-	}
-	kept, err := e.keep(zip, output)
+	kept, err := e.keep(file, output)
 	if err != nil {
 		return err
 	}
@@ -103,21 +160,22 @@ func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err e
 // BuildUnsigned builds the app for a platform that appops has nothing to sign
 // for, web, linux or windows, into the output directory.
 func (e *Env) BuildUnsigned(ctx context.Context, target, buildNumber, output string) error {
-	project, err := e.project()
+	app, err := e.project()
 	if err != nil {
 		return err
 	}
+	var env []string
 	// As for signing secrets, the environment and Infisical are never mixed.
 	if names := e.Config.Infisical.Required; len(names) > 0 && len(missing(names, os.Getenv)) == len(names) {
 		stored, err := e.appSecrets(ctx)
 		if err != nil {
 			return err
 		}
-		project.Env = e.requiredEnv(func(name string) string { return stored[name] })
+		env = e.requiredEnv(func(name string) string { return stored[name] })
 	}
 	buildNumber, output = e.buildNumber(buildNumber), e.Config.Path(output)
 	e.Report.Section(target + " build " + buildNumber)
-	if err := project.Package(ctx, target, buildNumber, output); err != nil {
+	if err := e.open(app, env, nil).Package(ctx, target, buildNumber, output); err != nil {
 		return err
 	}
 	e.Report.Didf("built the %s app in %s", target, output)

@@ -862,21 +862,24 @@ func TestInitReadsTheAppFromMyGo(t *testing.T) {
 	}
 }
 
-func TestInitReadsTheAppFromNSH(t *testing.T) {
-	w := newWorld(t)
-	dir := project(t, "")
-	if err := os.Remove(filepath.Join(dir, "appops.toml")); err != nil {
-		t.Fatal(err)
-	}
-	writeFiles(t, dir, map[string]string{"nsh.json": `{"name": "Omnom", "id": "com.auronlabs.omnom", "version": "1.0.0", "build": 1}`})
-	if out, err := appops(w, dir, "init"); err != nil {
-		t.Fatalf("init: %v\n%s", err, out)
-	}
-	written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
-	for _, want := range []string{`bundle_id = "com.auronlabs.omnom"`, `name = "Omnom"`, `package = "com.auronlabs.omnom"`} {
-		if !strings.Contains(string(written), want) {
-			t.Errorf("appops.toml lacks %s:\n%s", want, written)
-		}
+func TestInitReadsTheAppOfEachTool(t *testing.T) {
+	for tool, app := range tools {
+		t.Run(tool, func(t *testing.T) {
+			dir := project(t, "")
+			if err := os.Remove(filepath.Join(dir, "appops.toml")); err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, dir, map[string]string{app.marker: app.config})
+			if out, err := appops(newWorld(t), dir, "init"); err != nil {
+				t.Fatalf("init: %v\n%s", err, out)
+			}
+			written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
+			for _, want := range []string{`bundle_id = "com.auronlabs.omnom"`, `name = "Omnom"`, `package = "com.auronlabs.omnom"`} {
+				if !strings.Contains(string(written), want) {
+					t.Errorf("appops.toml lacks %s:\n%s", want, written)
+				}
+			}
+		})
 	}
 }
 

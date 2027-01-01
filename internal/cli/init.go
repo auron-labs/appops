@@ -12,6 +12,7 @@ import (
 	"text/template"
 
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/auron-labs/appops/internal/config"
 	"github.com/auron-labs/appops/internal/infisical"
@@ -80,8 +81,9 @@ func newInit(d Deps) *cobra.Command {
 		Short: "Write appops.toml for the project in this directory",
 		Long: `Write appops.toml for the project in this directory.
 
-The app's identifier and name come from mygo.json or nsh.json when the directory
-has one, and from --id and --name otherwise. A project that is not an app needs neither.
+The app's identifier and name come from mygo.json, nsh.json or nsgo.yaml when the
+directory has one, and from --id and --name otherwise. A project that is not an
+app needs neither.
 
 The secrets that the workflows in .github/workflows use are listed too. Names
 that a reusable workflow gets through 'secrets: inherit' cannot be seen there:
@@ -109,7 +111,7 @@ add those yourself.`,
 				return errors.New("an app needs both an identifier and a name: pass --id and --name")
 			}
 			if values.IOS == "" && len(values.Shared) == 0 && len(values.Required) == 0 {
-				return errors.New("found no mygo.json or nsh.json to read an app from and no workflow here that uses secrets: pass --id and --name for an app")
+				return errors.New("found no mygo.json, nsh.json or nsgo.yaml to read an app from and no workflow here that uses secrets: pass --id and --name for an app")
 			}
 			file, err := os.Create(path)
 			if err != nil {
@@ -190,7 +192,7 @@ func workflowSecrets(dir string) (shared, required []string, err error) {
 func detect(dir string) (app, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "mygo.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return detectNSH(dir)
+		return detectProject(dir)
 	}
 	if err != nil {
 		return app{}, fmt.Errorf("reading mygo.json: %w", err)
@@ -220,20 +222,27 @@ func detect(dir string) (app, error) {
 	return found, nil
 }
 
-func detectNSH(dir string) (app, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "nsh.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return app{}, nil
+// detectProject reads the app from an nsh.json or an nsgo.yaml.
+func detectProject(dir string) (app, error) {
+	for _, file := range []struct {
+		name   string
+		decode func([]byte, any) error
+	}{{"nsh.json", json.Unmarshal}, {"nsgo.yaml", yaml.Unmarshal}} {
+		data, err := os.ReadFile(filepath.Join(dir, file.name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return app{}, fmt.Errorf("reading %s: %w", file.name, err)
+		}
+		var project struct {
+			Name string `json:"name" yaml:"name"`
+			ID   string `json:"id" yaml:"id"`
+		}
+		if err := file.decode(data, &project); err != nil {
+			return app{}, fmt.Errorf("%s: %w", file.name, err)
+		}
+		return app{Name: project.Name, IOS: project.ID, Android: project.ID}, nil
 	}
-	if err != nil {
-		return app{}, fmt.Errorf("reading nsh.json: %w", err)
-	}
-	var nsh struct {
-		Name string `json:"name"`
-		ID   string `json:"id"`
-	}
-	if err := json.Unmarshal(data, &nsh); err != nil {
-		return app{}, fmt.Errorf("nsh.json: %w", err)
-	}
-	return app{Name: nsh.Name, IOS: nsh.ID, Android: nsh.ID}, nil
+	return app{}, nil
 }

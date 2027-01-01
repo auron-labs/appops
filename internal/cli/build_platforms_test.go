@@ -35,11 +35,29 @@ package = "com.auronlabs.omnom.android"
 	return dir
 }
 
-func nshApp(t *testing.T, w *world) (dir string) {
-	t.Helper()
-	dir = shipped(t, w, "nsh = \"app\"\n")
-	writeFiles(t, dir, map[string]string{"app/nsh.json": `{"name": "Omnom", "id": "com.auronlabs.omnom"}`})
-	return dir
+// tools are the build tools for every platform, each with the file that makes a
+// directory its project, and the files it writes.
+var tools = map[string]struct{ marker, config, aab, mac string }{
+	"nsh": {
+		marker: "nsh.json", config: `{"name": "Omnom", "id": "com.auronlabs.omnom"}`,
+		aab: "Omnom.aab", mac: "Omnom.zip",
+	},
+	"nsgo": {
+		marker: "nsgo.yaml", config: "name: Omnom\nid: com.auronlabs.omnom\n",
+		aab: "omnom-1.0.0-android.aab", mac: "omnom-1.0.0-macos-universal.dmg",
+	},
+}
+
+// eachTool runs a test on a shipped app of each build tool.
+func eachTool(t *testing.T, test func(t *testing.T, w *world, dir, tool string)) {
+	for tool, project := range tools {
+		t.Run(tool, func(t *testing.T) {
+			w := newWorld(t)
+			dir := shipped(t, w, tool+" = \"app\"\n")
+			writeFiles(t, dir, map[string]string{"app/" + project.marker: project.config})
+			test(t, w, dir, tool)
+		})
+	}
 }
 
 // keepsSecrets checks that the last build tool got the secrets that the project
@@ -70,107 +88,107 @@ func noSigningFiles(t *testing.T) (left func()) {
 	}
 }
 
-func TestIOSBuildUploadsAnNSHApp(t *testing.T) {
-	w := newWorld(t)
-	dir := nshApp(t, w)
-	left := mac(t, w)
+func TestIOSBuildUploadsTheAppOfEachTool(t *testing.T) {
+	eachTool(t, func(t *testing.T, w *world, dir, _ string) {
+		left := mac(t, w)
 
-	out, err := appops(w, dir, "ios", "build", "--build-number", "42")
-	if err != nil {
-		t.Fatalf("ios build: %v\n%s", err, out)
-	}
-	if !slices.Equal(w.uploads, []string{"ios 42"}) {
-		t.Errorf("uploads = %v", w.uploads)
-	}
-	keepsSecrets(t, w)
-	left()
+		out, err := appops(w, dir, "ios", "build", "--build-number", "42")
+		if err != nil {
+			t.Fatalf("ios build: %v\n%s", err, out)
+		}
+		if !slices.Equal(w.uploads, []string{"ios 42"}) {
+			t.Errorf("uploads = %v", w.uploads)
+		}
+		keepsSecrets(t, w)
+		left()
 
-	// In a job, from the environment alone.
-	for name, value := range w.folders["app-project|prod|/testflight"] {
-		t.Setenv(name, value)
-	}
-	w.noInfisicalCLI = true
-	if out, err := appops(w, dir, "ios", "build", "--build-number", "43"); err != nil {
-		t.Fatalf("ios build in a job: %v\n%s", err, out)
-	}
-	if !slices.Equal(w.uploads, []string{"ios 42", "ios 43"}) {
-		t.Errorf("uploads = %v", w.uploads)
-	}
-	left()
+		// In a job, from the environment alone.
+		for name, value := range w.folders["app-project|prod|/testflight"] {
+			t.Setenv(name, value)
+		}
+		w.noInfisicalCLI = true
+		if out, err := appops(w, dir, "ios", "build", "--build-number", "43"); err != nil {
+			t.Fatalf("ios build in a job: %v\n%s", err, out)
+		}
+		if !slices.Equal(w.uploads, []string{"ios 42", "ios 43"}) {
+			t.Errorf("uploads = %v", w.uploads)
+		}
+		left()
 
-	w.goos = "linux"
-	if _, err := appops(w, dir, "ios", "build"); err == nil || !strings.Contains(err.Error(), "needs a Mac") {
-		t.Errorf("want it to ask for a Mac, got %v", err)
-	}
+		w.goos = "linux"
+		if _, err := appops(w, dir, "ios", "build"); err == nil || !strings.Contains(err.Error(), "needs a Mac") {
+			t.Errorf("want it to ask for a Mac, got %v", err)
+		}
+	})
 }
 
 func TestAndroidBuildReleasesToATrack(t *testing.T) {
-	w := newWorld(t)
-	dir := nshApp(t, w)
-	w.goos = "linux"
-	left := noSigningFiles(t)
+	eachTool(t, func(t *testing.T, w *world, dir, _ string) {
+		w.goos = "linux"
+		left := noSigningFiles(t)
 
-	out, err := appops(w, dir, "android", "build", "--build-number", "42")
-	if err != nil {
-		t.Fatalf("android build: %v\n%s", err, out)
-	}
-	if out, err := appops(w, dir, "android", "build", "--build-number", "43", "--track", "beta"); err != nil {
-		t.Fatalf("android build to beta: %v\n%s", err, out)
-	}
-	if want := []string{"internal com.auronlabs.omnom.android 42", "beta com.auronlabs.omnom.android 43"}; !slices.Equal(w.released, want) {
-		t.Errorf("released = %v, want %v", w.released, want)
-	}
-	keepsSecrets(t, w)
-	left()
+		out, err := appops(w, dir, "android", "build", "--build-number", "42")
+		if err != nil {
+			t.Fatalf("android build: %v\n%s", err, out)
+		}
+		if out, err := appops(w, dir, "android", "build", "--build-number", "43", "--track", "beta"); err != nil {
+			t.Fatalf("android build to beta: %v\n%s", err, out)
+		}
+		if want := []string{"internal com.auronlabs.omnom.android 42", "beta com.auronlabs.omnom.android 43"}; !slices.Equal(w.released, want) {
+			t.Errorf("released = %v, want %v", w.released, want)
+		}
+		keepsSecrets(t, w)
+		left()
+	})
 }
 
 func TestAndroidBuildKeepsABundleThatPlayRefuses(t *testing.T) {
-	w := newWorld(t)
-	dir := nshApp(t, w)
-	w.playNeedsFirst = true
-	left := noSigningFiles(t)
+	eachTool(t, func(t *testing.T, w *world, dir, tool string) {
+		w.playNeedsFirst = true
+		left := noSigningFiles(t)
 
-	_, err := appops(w, dir, "android", "build", "--build-number", "42", "--output", "out")
-	bundle := filepath.Join(dir, "out", "Omnom.aab")
-	if err == nil || !strings.Contains(err.Error(), bundle) {
-		t.Errorf("want the error to say where the bundle is, got %v", err)
-	}
-	if app, err := readApp(bundle); err != nil || app.Build != "42" {
-		t.Errorf("the bundle to upload by hand is %+v, %v", app, err)
-	}
-	left()
+		_, err := appops(w, dir, "android", "build", "--build-number", "42", "--output", "out")
+		bundle := filepath.Join(dir, "out", tools[tool].aab)
+		if err == nil || !strings.Contains(err.Error(), bundle) {
+			t.Errorf("want the error to say where the bundle is, got %v", err)
+		}
+		if app, err := readApp(bundle); err != nil || app.Build != "42" {
+			t.Errorf("the bundle to upload by hand is %+v, %v", app, err)
+		}
+		left()
+	})
 }
 
 func TestMacOSBuildWritesANotarizedArchive(t *testing.T) {
-	w := newWorld(t)
-	dir := nshApp(t, w)
-	left := mac(t, w)
+	eachTool(t, func(t *testing.T, w *world, dir, tool string) {
+		left := mac(t, w)
 
-	out, err := appops(w, dir, "macos", "build", "--build-number", "42")
-	if err != nil {
-		t.Fatalf("macos build: %v\n%s", err, out)
-	}
-	app, err := readApp(filepath.Join(dir, "dist", "Omnom.zip"))
-	if err != nil || app.Build != "42" || !app.Stapled {
-		t.Errorf("the archive holds %+v, %v", app, err)
-	}
-	keepsSecrets(t, w)
-	left()
+		out, err := appops(w, dir, "macos", "build", "--build-number", "42")
+		if err != nil {
+			t.Fatalf("macos build: %v\n%s", err, out)
+		}
+		app, err := readApp(filepath.Join(dir, "dist", tools[tool].mac))
+		if err != nil || app.Build != "42" || !app.Stapled {
+			t.Errorf("the archive holds %+v, %v", app, err)
+		}
+		keepsSecrets(t, w)
+		left()
 
-	w.notaryRejects = true
-	_, err = appops(w, dir, "macos", "build", "--build-number", "43")
-	if err == nil || !strings.Contains(err.Error(), "secure timestamp") {
-		t.Errorf("want Apple's reason, got %v", err)
-	}
-	if app, _ := readApp(filepath.Join(dir, "dist", "Omnom.zip")); app.Build != "42" {
-		t.Errorf("a rejected build replaced the archive: %+v", app)
-	}
-	left()
+		w.notaryRejects = true
+		_, err = appops(w, dir, "macos", "build", "--build-number", "43")
+		if err == nil || !strings.Contains(err.Error(), "secure timestamp") {
+			t.Errorf("want Apple's reason, got %v", err)
+		}
+		if app, _ := readApp(filepath.Join(dir, "dist", tools[tool].mac)); app.Build != "42" {
+			t.Errorf("a rejected build replaced the archive: %+v", app)
+		}
+		left()
 
-	w.goos = "linux"
-	if _, err := appops(w, dir, "macos", "build"); err == nil || !strings.Contains(err.Error(), "needs a Mac") {
-		t.Errorf("want it to ask for a Mac, got %v", err)
-	}
+		w.goos = "linux"
+		if _, err := appops(w, dir, "macos", "build"); err == nil || !strings.Contains(err.Error(), "needs a Mac") {
+			t.Errorf("want it to ask for a Mac, got %v", err)
+		}
+	})
 }
 
 func TestMacOSBuildEmbedsTheProfileOfABundleID(t *testing.T) {
@@ -192,36 +210,72 @@ func TestMacOSBuildEmbedsTheProfileOfABundleID(t *testing.T) {
 	left()
 }
 
-func TestWebAndDesktopBuildsNeedNoSigning(t *testing.T) {
+func TestMacOSBuildRefusesAProfileThatNSGoCannotEmbed(t *testing.T) {
 	w := newWorld(t)
-	dir := project(t, "[infisical]\npath = \"/release\"\nrequired = [\"API_URL\"]\n")
-	writeFiles(t, dir, map[string]string{"nsh.json": `{"name": "Omnom", "id": "com.auronlabs.omnom"}`})
-	w.folders["app-project|prod|/release"] = map[string]string{"API_URL": "https://omnom.example/api"}
-	t.Setenv("API_URL", "")
-
-	for _, target := range []string{"web", "linux", "windows"} {
-		w.goos = target
-		if target == "web" {
-			w.goos = "linux"
-		}
-		output := filepath.Join("dist", target)
-		if out, err := appops(w, dir, target, "build", "--build-number", "42", "--output", output); err != nil {
-			t.Fatalf("%s build: %v\n%s", target, err, out)
-		}
-		if app, err := readApp(filepath.Join(dir, output, "Omnom", "app")); err != nil || app.Build != "42" {
-			t.Errorf("%s build wrote %+v, %v", target, app, err)
-		}
-		keepsSecrets(t, w)
+	dir := project(t, omnom+"\n[macos]\nbundle_id = \"com.auronlabs.omnom.mac\"\n")
+	writeFiles(t, dir, map[string]string{"nsgo.yaml": tools["nsgo"].config})
+	w.issueDeveloperID(requestDeveloperID(t, w, dir))
+	if out, err := appops(w, dir, "macos", "setup"); err != nil {
+		t.Fatalf("macos setup: %v\n%s", err, out)
 	}
-
-	// A job that passes its secrets reaches no Infisical.
-	t.Setenv("API_URL", "https://staging.example/api")
-	w.noInfisicalCLI = true
-	if out, err := appops(w, dir, "web", "build"); err != nil {
-		t.Fatalf("web build in a job: %v\n%s", err, out)
+	left := mac(t, w)
+	if _, err := appops(w, dir, "macos", "build"); err == nil || !strings.Contains(err.Error(), "remove bundle_id under [macos]") {
+		t.Errorf("want it to say what to change, got %v", err)
 	}
-	if got := w.buildEnv["API_URL"]; got != "https://staging.example/api" {
-		t.Errorf("the build tool saw API_URL = %q", got)
+	left()
+}
+
+func TestIOSBuildRefusesAnExtensionThatNSGoDoesNotMake(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+"\n[[ios.extension]]\nbundle_id = \"com.auronlabs.omnom.intents\"\n")
+	writeFiles(t, dir, map[string]string{"nsgo.yaml": tools["nsgo"].config})
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	left := mac(t, w)
+	if _, err := appops(w, dir, "ios", "build"); err == nil || !strings.Contains(err.Error(), "com.auronlabs.omnom.intents") {
+		t.Errorf("want it to name the extension, got %v", err)
+	}
+	left()
+}
+
+func TestWebAndDesktopBuildsNeedNoSigning(t *testing.T) {
+	for tool, app := range tools {
+		t.Run(tool, func(t *testing.T) {
+			w := newWorld(t)
+			dir := project(t, "[infisical]\npath = \"/release\"\nrequired = [\"API_URL\"]\n")
+			writeFiles(t, dir, map[string]string{app.marker: app.config})
+			w.folders["app-project|prod|/release"] = map[string]string{"API_URL": "https://omnom.example/api"}
+			t.Setenv("API_URL", "")
+
+			for target, goos := range map[string]string{"web": "linux", "linux": "linux", "windows": "windows"} {
+				w.goos = goos
+				output := filepath.Join("dist", target)
+				if out, err := appops(w, dir, target, "build", "--build-number", "42", "--output", output); err != nil {
+					t.Fatalf("%s build: %v\n%s", target, err, out)
+				}
+				built, err := filepath.Glob(filepath.Join(dir, output, "*", "app"))
+				if err != nil || len(built) != 1 {
+					t.Fatalf("%s build wrote %v, %v", target, built, err)
+				}
+				if app, err := readApp(built[0]); err != nil || app.Build != "42" {
+					t.Errorf("%s build wrote %+v, %v", target, app, err)
+				}
+				if got := w.buildEnv["API_URL"]; got != "https://omnom.example/api" {
+					t.Errorf("the build tool saw API_URL = %q", got)
+				}
+			}
+
+			// A job that passes its secrets reaches no Infisical.
+			t.Setenv("API_URL", "https://staging.example/api")
+			w.noInfisicalCLI = true
+			if out, err := appops(w, dir, "web", "build"); err != nil {
+				t.Fatalf("web build in a job: %v\n%s", err, out)
+			}
+			if got := w.buildEnv["API_URL"]; got != "https://staging.example/api" {
+				t.Errorf("the build tool saw API_URL = %q", got)
+			}
+		})
 	}
 }
 
@@ -232,10 +286,11 @@ func TestBuildsSayWhatTheyNeed(t *testing.T) {
 		command      string
 		want         string
 	}{
-		"no project":       {"[android]\npackage = \"a.b\"\n", "", "android", "nsh under [build]"},
+		"no project":       {"[android]\npackage = \"a.b\"\n", "", "android", "nsh or nsgo under [build]"},
 		"a MyGo project":   {"", "mygo.json", "web", "only the iOS app of a MyGo project"},
 		"no Android app":   {"", "nsh.json", "android", "has no [android]"},
 		"no Mac app":       {"", "nsh.json", "macos", "has no [macos]"},
+		"two projects":     {"[build]\nnsh = \"a\"\nnsgo = \"b\"\n", "", "web", "nsh or nsgo, not both"},
 		"no Android setup": {"[android]\npackage = \"a.b\"\n", "nsh.json", "android", "run 'appops android setup'"},
 		"no Mac setup":     {"[macos]\n", "nsh.json", "macos", "run 'appops macos setup'"},
 	} {

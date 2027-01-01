@@ -7,6 +7,7 @@ require (
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/pavlo-v-chernykh/keystore-go/v4 v4.6.0
 	github.com/spf13/cobra v1.10.2
+	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/term v0.48.0
 	software.sslmate.com/src/go-pkcs12 v0.8.0
