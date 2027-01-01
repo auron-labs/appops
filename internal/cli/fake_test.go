@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -98,6 +99,7 @@ type world struct {
 	// playNeedsFirst makes Google Play refuse a release, for an app that has had
 	// none.
 	playNeedsFirst bool
+	programs       map[string]func() error // of the project, by file name
 
 	// goos is the system appops runs on.
 	goos string
@@ -302,6 +304,10 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		return nil, w.ditto(cmd.Args)
 	case "nsh":
 		return nil, w.nsh(cmd)
+	case "blood":
+		return w.blood(cmd)
+	case "codesign":
+		err = w.signBundle(cmd.Args)
 	case "xcodebuild":
 		return nil, w.xcodebuild(cmd)
 	case "plutil":
@@ -314,6 +320,9 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 	case "git":
 		return []byte("git@github.com:auron-labs/omnom.git\n"), nil
 	default:
+		if filepath.IsAbs(cmd.Name) {
+			return nil, w.program(cmd)
+		}
 		err = fmt.Errorf("unexpected tool %s", cmd.Name)
 	}
 	if err != nil {

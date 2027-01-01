@@ -85,7 +85,8 @@ TestFlight.
 
 Builds with MyGo, NSH or NSGo, or with Xcode from the workspace or project and
 scheme under [ios], and the tvOS app with the scheme under [tvos]. 'appops ios
-setup' has to have run first.
+setup' has to have run first. For a Blood app, the program that ios names under
+[build.blood] runs before Xcode.
 
 The other builds need a Mac. A MyGo project also builds on Linux, with
 apple-cross-action's tools on PATH and its environment loaded.

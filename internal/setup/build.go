@@ -105,6 +105,9 @@ func (e *Env) iosProject() (mygoDir string, app *project, err error) {
 			return e.Config.Dir, nil, nil
 		}
 		if app := e.findProject(); app != nil {
+			if app.tool == "Blood" {
+				return "", nil, fmt.Errorf("Blood makes a library for iOS, not an app: under [ios] in %s, set project or workspace, and scheme, to the Xcode project that links it", config.FileName)
+			}
 			return "", app, nil
 		}
 		return "", nil, fmt.Errorf("say what to build in %s: under [ios], workspace or project with scheme for Xcode, or mygo with the MyGo project's directory; or under [build], nsh or nsgo with that project's directory", config.FileName)
@@ -300,7 +303,7 @@ func (e *Env) profilePaths(s *signing, platform config.Platform) map[string]stri
 }
 
 func (e *Env) buildIOS(ctx context.Context, s *signing, app *project, buildNumber string) error {
-	tool := e.open(app, s.env, s.unset)
+	tool := e.openMobile(app, s.env, s.unset)
 	e.Report.Section("iOS build " + buildNumber)
 	ipa, err := tool.PackageIOS(ctx, e.Config.IOS.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformIOS), filepath.Join(s.work, "out"))
 	if err != nil {
@@ -318,6 +321,12 @@ func (e *Env) buildXcode(ctx context.Context, s *signing, platforms []config.Pla
 	project := &xcode.Project{
 		Run: e.Run, Dir: e.Config.Dir, Workspace: cfg.Workspace, Xcodeproj: cfg.Project,
 		Env: s.env, Unset: s.unset,
+	}
+	if program := e.Config.Build.Blood.IOS; program != "" {
+		e.Report.Section("Blood library")
+		if err := e.openBlood(s.env, s.unset).RunProgram(ctx, e.Config.Path(program)); err != nil {
+			return err
+		}
 	}
 	for _, platform := range platforms {
 		name, xc, scheme := "iOS", xcode.IOS, cfg.Scheme

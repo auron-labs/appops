@@ -186,6 +186,7 @@ func TestIOSBuildSaysWhatItCannotBuild(t *testing.T) {
 		"no scheme":            {strings.Replace(omnom, "name =", "project = \"App.xcodeproj\"\nname =", 1), "set scheme under [ios]"},
 		"tvOS without scheme":  {strings.Replace(omnom, "name =", "project = \"A.xcodeproj\"\nscheme = \"A\"\nname =", 1) + "\n[tvos]\n", "set scheme under [tvos]"},
 		"tvOS with MyGo":       {strings.Replace(omnom, "name =", "mygo = \"app\"\nname =", 1) + "\n[tvos]\n", "MyGo builds no tvOS app"},
+		"iOS with Blood":       {omnom + "\n[build.blood]\nios = \"ios/build.sh\"\n", "Xcode project that links it"},
 		"tvOS with NSH":        {omnom + "\n[tvos]\n\n[build]\nnsh = \"app\"\n", "no tvOS app with NSH"},
 		"two kinds of project": {strings.Replace(omnom, "name =", "mygo = \"app\"\nscheme = \"A\"\nname =", 1), "not both"},
 	} {

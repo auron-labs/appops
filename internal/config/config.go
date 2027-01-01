@@ -79,8 +79,23 @@ type GitHub struct {
 type Build struct {
 	// NSH or NSGo is the directory of a project of that tool. With neither, it is
 	// the one beside appops.toml, if there is an nsh.json or an nsgo.yaml.
-	NSH  string `toml:"nsh"`
-	NSGo string `toml:"nsgo"`
+	NSH   string `toml:"nsh"`
+	NSGo  string `toml:"nsgo"`
+	Blood Blood  `toml:"blood"`
+}
+
+// Blood is an app in the Blood package or workspace beside appops.toml. Blood
+// compiles it, and packages it for no platform.
+type Blood struct {
+	// Desktop is the package whose entry is the app for macOS, Linux and
+	// Windows.
+	Desktop string `toml:"desktop"`
+	// Icon is the .icns file of the Mac app.
+	Icon string `toml:"icon"`
+	// Web and IOS are programs of the project. Web builds the website, and IOS
+	// whatever the Xcode build of the app in [ios] needs first.
+	Web string `toml:"web"`
+	IOS string `toml:"ios"`
 }
 
 // IOS is an app on App Store Connect and the targets that are signed with it.
@@ -337,8 +352,12 @@ func (p *Project) validate() error {
 			return fail("%s is under both infisical.shared and infisical.required", name)
 		}
 	}
-	if p.Build.NSH != "" && p.Build.NSGo != "" {
-		return fail("[build] takes nsh or nsgo, not both")
+	blood := p.Build.Blood != (Blood{})
+	if p.Build.NSH != "" && p.Build.NSGo != "" || blood && (p.Build.NSH != "" || p.Build.NSGo != "") {
+		return fail("[build] takes only one of nsh, nsgo and blood")
+	}
+	if p.Build.Blood.Desktop != "" && p.MacOS != nil && p.IOS == nil && p.MacOS.BundleID == "" {
+		return fail("[macos] needs bundle_id and name for an app that Blood builds")
 	}
 	if p.TVOS != nil && p.IOS == nil {
 		return fail("[tvos] is the tvOS build of the app in [ios]: add [ios]")

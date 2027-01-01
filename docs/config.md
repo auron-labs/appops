@@ -71,6 +71,21 @@ NSGo makes four extensions for iOS, and finds the profile of each
 that people download, so `appops macos build` refuses an NSGo project with
 `bundle_id` under [`[macos]`](#macos).
 
+#### `[build.blood]`
+
+A [Blood](../README.md#blood) app, whose `package.blood` or `workspace.blood` is
+beside `appops.toml`. Set the ones for the platforms it ships on.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `desktop` | none | The package whose `entry` is the app for macOS, Linux and Windows. The Mac app gets the `bundle_id`, `name` and `entitlements` under [`[macos]`](#macos), or else the `bundle_id` and `name` under [`[ios]`](#ios) |
+| `icon` | none | The `.icns` file of the Mac app. Windows takes the one in `package.blood` |
+| `web` | none | The program in the project that builds the website into the directory in `APPOPS_OUTPUT` |
+| `ios` | none | The program in the project that runs before Xcode builds the app in `[ios]`, to build the Blood library and generate the Xcode project |
+
+appops runs the two programs themselves, without a shell, so a script has to be
+executable.
+
 `mygo`, `workspace` and `project` under [`[ios]`](#ios) win over it for iOS.
 
 ### `[ios]`
