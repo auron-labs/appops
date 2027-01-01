@@ -29,9 +29,18 @@ for Apple, the `infisical` CLI for secrets unless it has a
 [machine identity](#without-the-infisical-cli), and
 [`gplay`](https://github.com/tamtom/play-console-cli) for the Google Play store
 listing. It runs on macOS, Linux and
-Windows. For iOS and tvOS, [`appops ios build`](#build-and-upload-to-testflight)
-also builds the app and uploads it, on a Mac, or on Linux for a MyGo iOS app.
-For Android and macOS, building and uploading stays with your build tool.
+Windows.
+
+It also builds and releases the app with the tool the project uses:
+
+| | iOS | tvOS | Android | macOS | Web, Linux and Windows |
+| --- | --- | --- | --- | --- | --- |
+| Xcode | [yes](#build-and-upload-to-testflight) | [yes](#build-and-upload-to-testflight) | | | |
+| [MyGo](https://github.com/auron-labs/mygo) | [yes](#build-and-upload-to-testflight), also [on Linux](#on-linux) | | | | |
+| [NSH](https://nsh.dev) | [yes](#build-and-upload-to-testflight) | | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) | [yes](#build-for-the-other-platforms) |
+
+Any other build tool can use the same secrets
+[in a workflow](#use-the-secrets-in-a-workflow).
 
 ## Before you start
 
@@ -87,7 +96,7 @@ project still comes from `project_id`, `INFISICAL_PROJECT_ID` or the file that
 
 Give the identity access to what it has to do:
 
-- `appops ios build` reads the app's folder.
+- The build commands read the app's folder.
 - A setup reads and writes the secrets and folders of the app's and the team's
   projects, manages the app project's secret syncs, and uses the organization's
   GitHub connection. With several connections, set
@@ -114,8 +123,8 @@ Run these in the app's repository, which must be linked to the app's Infisical
 project (`infisical init`).
 
 1. Write the configuration. In a [MyGo](https://github.com/auron-labs/mygo)
-   project the identifier and name come from `mygo.json`; anywhere else, pass
-   them:
+   or [NSH](https://nsh.dev) project the identifier and name come from
+   `mygo.json` or `nsh.json`; anywhere else, pass them:
 
    ```sh
    appops init
@@ -235,7 +244,9 @@ appops ios build
 
 A [MyGo](https://github.com/auron-labs/mygo) project with `mygo.json` or
 `mygo.config.ts` beside `appops.toml` needs nothing more; appops runs the
-`go tool mygo` that its `go.mod` pins. Otherwise, say what to build:
+`go tool mygo` that its `go.mod` pins. Nor does an [NSH](https://nsh.dev) project
+with `nsh.json` beside it; appops runs the `nsh` on your `PATH`, which has to be
+0.10.0 or later. Otherwise, say what to build:
 
 ```toml
 [ios]
@@ -244,6 +255,10 @@ mygo = "packages/mobile"
 # Or an Xcode build:
 # workspace = "Example.xcworkspace"  # or project = "Example.xcodeproj"
 # scheme = "Example"
+
+# An NSH project in another directory:
+# [build]
+# nsh = "apps/mobile"
 
 # The tvOS app, from the same workspace or project.
 # [tvos]
@@ -261,6 +276,8 @@ The signing secrets come from Infisical, or from the environment when
           IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           IOS_PROVISIONING_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_B64 }}
           # Each extension's profile, and each TVOS_ profile.
+          # For an NSH project:
+          # ASC_APP_ID: ${{ secrets.ASC_APP_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
@@ -284,7 +301,8 @@ The build number is the minutes since 1970, so that each upload has a higher one
 than the last; `--build-number` sets another. The version stays the project's.
 For MyGo, appops sets the number in `mygo.json` while it builds and puts the
 file back. A `mygo.config.ts` has to read it itself, as
-`ios: { buildNumber: process.env.APPOPS_BUILD_NUMBER }`.
+`ios: { buildNumber: process.env.APPOPS_BUILD_NUMBER }`. NSH takes the number,
+and the bundle ID in `appops.toml`, over the ones in `nsh.json`.
 
 The build sees the environment appops runs in, without the signing secrets. When
 appops reads Infisical, it also gets the secrets named under `required`. Files
@@ -295,8 +313,8 @@ in place before.
 
 A MyGo iOS app also builds on Linux, with
 [apple-cross-action](https://github.com/ShintoKosei/apple-cross-action/tree/v2)
-v2 and MyGo 0.23.0 or later. Xcode projects and tvOS apps need a Mac, and MyGo
-lists [what else does](https://github.com/auron-labs/mygo/blob/main/docs/mobile/building.md#building-for-ios-on-linux).
+v2 and MyGo 0.23.0 or later. NSH and Xcode projects and tvOS apps need a Mac,
+and MyGo lists [what else does](https://github.com/auron-labs/mygo/blob/main/docs/mobile/building.md#building-for-ios-on-linux).
 `appops ios setup` is the same, and so are the secrets.
 
 The job installs the toolchain and loads its environment before appops runs:
@@ -332,6 +350,44 @@ ios: {
   provisioningProfile: process.env.APPOPS_IOS_PROFILE,
 }
 ```
+
+## Build for the other platforms
+
+An [NSH](https://nsh.dev) project, beside `appops.toml` or named by `nsh` under
+[`[build]`](docs/config.md#build), also builds for the other platforms:
+
+```sh
+appops android build
+appops macos build
+appops web build
+```
+
+| Command | Runs on | Does |
+| --- | --- | --- |
+| `appops android build` | Where NSH builds for Android | Signs the bundle with the upload keystore, writes the `.aab` and releases it to Google Play's `internal` track, or the one `--track` names |
+| `appops macos build` | A Mac with Xcode | Builds for Apple silicon and Intel, signs with the Developer ID, has Apple notarize the app and writes it as a `.zip` |
+| `appops web build` | Anywhere | Writes the website |
+| `appops linux build` | Linux | Writes the app, unsigned |
+| `appops windows build` | Windows | Writes the app, unsigned |
+
+They write to `dist` beside `appops.toml`, or to `--output`. The build number
+works as for `appops ios build`.
+
+Google Play takes an app's first bundle only by hand. The first
+`appops android build` of an app therefore builds the `.aab` but fails to release
+it: upload that file in Play Console and release it there.
+
+`appops android setup` and `appops macos setup` have to have run first. The
+signing secrets come from Infisical, or from the environment when the first one
+here is set, as in a workflow:
+
+| Command | Secrets |
+| --- | --- |
+| `appops android build` | `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `PLAY_SERVICE_ACCOUNT_B64` |
+| `appops macos build` | `MACOS_DEVELOPER_ID_P12_B64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64`, and the `MACOS_` profiles when `[macos]` has a `bundle_id` |
+
+The other builds get the secrets named under `required`: from the environment
+when it has any of them, and from Infisical otherwise.
 
 ## macOS
 

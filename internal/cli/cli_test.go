@@ -46,7 +46,7 @@ func project(t *testing.T, config string) string {
 	t.Helper()
 	// Nothing from the machine the tests run on.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, name := range []string{"APPLE_ID", "ASC_KEY_INFISICAL_PROJECT_ID", "ASC_KEY_INFISICAL_ENV", "ASC_KEY_INFISICAL_PATH", "INFISICAL_PROJECT_ID", "INFISICAL_DOMAIN", "INFISICAL_API_URL", "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "IOS_DISTRIBUTION_P12_B64"} {
+	for _, name := range []string{"APPLE_ID", "ASC_KEY_INFISICAL_PROJECT_ID", "ASC_KEY_INFISICAL_ENV", "ASC_KEY_INFISICAL_PATH", "INFISICAL_PROJECT_ID", "INFISICAL_DOMAIN", "INFISICAL_API_URL", "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "IOS_DISTRIBUTION_P12_B64", "MACOS_DEVELOPER_ID_P12_B64", "ANDROID_KEYSTORE_B64"} {
 		t.Setenv(name, "")
 	}
 	dir := t.TempDir()
@@ -859,6 +859,24 @@ func TestInitReadsTheAppFromMyGo(t *testing.T) {
 	}
 	if _, err := appops(w, dir, "init"); err == nil {
 		t.Error("init replaced an existing appops.toml without --force")
+	}
+}
+
+func TestInitReadsTheAppFromNSH(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, "")
+	if err := os.Remove(filepath.Join(dir, "appops.toml")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{"nsh.json": `{"name": "Omnom", "id": "com.auron-labs.2omnom", "version": "1.0.0", "build": 1}`})
+	if out, err := appops(w, dir, "init"); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	written, _ := os.ReadFile(filepath.Join(dir, "appops.toml"))
+	for _, want := range []string{`bundle_id = "com.auron-labs.2omnom"`, `name = "Omnom"`, `package = "com.auron_labs.a2omnom"`} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("appops.toml lacks %s:\n%s", want, written)
+		}
 	}
 }
 

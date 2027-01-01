@@ -80,8 +80,8 @@ func newInit(d Deps) *cobra.Command {
 		Short: "Write appops.toml for the project in this directory",
 		Long: `Write appops.toml for the project in this directory.
 
-The app's identifier and name come from mygo.json when the directory has one,
-and from --id and --name otherwise. A project that is not an app needs neither.
+The app's identifier and name come from mygo.json or nsh.json when the directory
+has one, and from --id and --name otherwise. A project that is not an app needs neither.
 
 The secrets that the workflows in .github/workflows use are listed too. Names
 that a reusable workflow gets through 'secrets: inherit' cannot be seen there:
@@ -109,7 +109,7 @@ add those yourself.`,
 				return errors.New("an app needs both an identifier and a name: pass --id and --name")
 			}
 			if values.IOS == "" && len(values.Shared) == 0 && len(values.Required) == 0 {
-				return errors.New("found no mygo.json to read an app from and no workflow here that uses secrets: pass --id and --name for an app")
+				return errors.New("found no mygo.json or nsh.json to read an app from and no workflow here that uses secrets: pass --id and --name for an app")
 			}
 			file, err := os.Create(path)
 			if err != nil {
@@ -190,7 +190,7 @@ func workflowSecrets(dir string) (shared, required []string, err error) {
 func detect(dir string) (app, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "mygo.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return app{}, nil
+		return detectNSH(dir)
 	}
 	if err != nil {
 		return app{}, fmt.Errorf("reading mygo.json: %w", err)
@@ -218,4 +218,34 @@ func detect(dir string) (app, error) {
 		found.Android = mygo.Android.Identifier
 	}
 	return found, nil
+}
+
+func detectNSH(dir string) (app, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "nsh.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return app{}, nil
+	}
+	if err != nil {
+		return app{}, fmt.Errorf("reading nsh.json: %w", err)
+	}
+	var nsh struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	if err := json.Unmarshal(data, &nsh); err != nil {
+		return app{}, fmt.Errorf("nsh.json: %w", err)
+	}
+	return app{Name: nsh.Name, IOS: nsh.ID, Android: androidID(nsh.ID)}, nil
+}
+
+// androidID is the package name that NSH publishes an app under when its bundle
+// ID has a hyphen, or a part that starts with a digit: Android allows neither.
+func androidID(id string) string {
+	parts := strings.Split(strings.ReplaceAll(id, "-", "_"), ".")
+	for i, part := range parts {
+		if part != "" && part[0] >= '0' && part[0] <= '9' {
+			parts[i] = "a" + part
+		}
+	}
+	return strings.Join(parts, ".")
 }

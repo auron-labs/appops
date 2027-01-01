@@ -89,6 +89,16 @@ type world struct {
 	schemes map[string][]string // Xcode scheme -> bundle IDs of its targets
 	uploads []string            // "<platform> <build number>" of each TestFlight upload
 	built   string              // build number of MyGo's last .ipa
+	// notarized lists the apps Apple has accepted, as "<bundle ID> <build number>".
+	notarized []string
+	// notaryRejects makes Apple find something wrong with each app.
+	notaryRejects bool
+	// released is what Google Play has, as "track package build".
+	released []string
+	// playNeedsFirst makes Google Play refuse a release, for an app that has had
+	// none.
+	playNeedsFirst bool
+
 	// goos is the system appops runs on.
 	goos string
 	// signingFiles are the files MyGo was last given to sign with.
@@ -287,7 +297,11 @@ func (w *world) Run(_ context.Context, cmd run.Cmd) ([]byte, error) {
 		}
 		return w.security(cmd.Args)
 	case "xcrun":
-		return w.notarytool(command, flags)
+		return w.xcrun(cmd)
+	case "ditto":
+		return nil, w.ditto(cmd.Args)
+	case "nsh":
+		return nil, w.nsh(cmd)
 	case "xcodebuild":
 		return nil, w.xcodebuild(cmd)
 	case "plutil":
@@ -814,7 +828,8 @@ func (w *world) security(args []string) ([]byte, error) {
 	return nil, nil
 }
 
-func (w *world) notarytool(command string, f map[string]string) ([]byte, error) {
+// storeNotaryKey keeps notary credentials in a keychain.
+func (w *world) storeNotaryKey(command string, f map[string]string) ([]byte, error) {
 	profile, ok := strings.CutPrefix(command, "notarytool store-credentials ")
 	key, err := os.ReadFile(f["key"])
 	k := w.keychains[f["keychain"]]

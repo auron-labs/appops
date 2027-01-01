@@ -83,11 +83,11 @@ func New(d Deps) *cobra.Command {
 		Long: `Build the app in appops.toml, signed for the App Store, and upload it to
 TestFlight.
 
-Builds with MyGo, or with Xcode from the workspace or project and scheme under
-[ios], and the tvOS app with the scheme under [tvos]. 'appops ios setup' has to
-have run first.
+Builds with MyGo or NSH, or with Xcode from the workspace or project and scheme
+under [ios], and the tvOS app with the scheme under [tvos]. 'appops ios setup'
+has to have run first.
 
-Xcode builds need a Mac. A MyGo project also builds on Linux, with
+Xcode and NSH builds need a Mac. A MyGo project also builds on Linux, with
 apple-cross-action's tools on PATH and its environment loaded.
 
 The signing secrets come from the environment under their own names when
@@ -127,7 +127,15 @@ needs your Apple Account, and prompts for its password and two-factor code.`,
 	})
 
 	macos := &cobra.Command{Use: "macos", Short: "Developer ID and notarization", Args: cobra.NoArgs}
-	macos.AddCommand(&cobra.Command{
+	macos.AddCommand(d.newBuild("Build the Mac app, signed and notarized, for people to download", `Build the Mac app of the project under [build], for Apple silicon and Intel, sign
+it with the team's Developer ID, have Apple notarize it and write it as a .zip
+file to the output directory. 'appops macos setup' has to have run first. It
+needs a Mac with Xcode.
+
+The signing secrets come from the environment under their own names when
+MACOS_DEVELOPER_ID_P12_B64 is set, as in a GitHub Actions job, and from Infisical
+otherwise. They go in a temporary directory and a temporary keychain, which are
+removed when the run ends.`, (*setup.Env).BuildMacOS), &cobra.Command{
 		Use:   "setup",
 		Short: "Set up signing for Mac downloads and store what CI signs and notarizes with",
 		Long: `Set up the Mac app in appops.toml for distribution outside the Mac App Store.
@@ -190,7 +198,22 @@ yet, this opens Play Console and lists what to do there. Run it again after.`,
 	}
 	androidSetup.Flags().StringVar(&serviceAccount, "service-account", "", "JSON key of the team's Play service account, to store for every app")
 	androidCmd := &cobra.Command{Use: "android", Short: "Google Play", Args: cobra.NoArgs}
-	androidCmd.AddCommand(androidSetup, &cobra.Command{
+	var track string
+	androidBuild := d.newBuild("Build the app and release it to a testing track", `Build the Android app of the project under [build], signed with the upload
+keystore, write its bundle to the output directory and release it to a track of
+Google Play. 'appops android setup' has to have run first.
+
+Google Play takes an app's first bundle only by hand: upload the one in the output
+directory in Play Console.
+
+The signing secrets come from the environment under their own names when
+ANDROID_KEYSTORE_B64 is set, as in a GitHub Actions job, and from Infisical
+otherwise. They go in a temporary directory, which is removed when the run ends.`,
+		func(env *setup.Env, ctx context.Context, buildNumber, output string) error {
+			return env.BuildAndroid(ctx, buildNumber, track, output)
+		})
+	androidBuild.Flags().StringVar(&track, "track", "internal", "track of Google Play to release to")
+	androidCmd.AddCommand(androidBuild, androidSetup, &cobra.Command{
 		Use:   "listing",
 		Short: "Publish the store listing's text and images from the project's files",
 		Long: `Publish the app's Google Play store listing from the directory that listing
@@ -241,9 +264,47 @@ besides setting up their platform.`,
 		ios,
 		macos,
 		androidCmd,
+		d.newUnsigned("web", "The app as a website", "Build the app as a static website"),
+		d.newUnsigned("linux", "The app for Linux", "Build the Linux app"),
+		d.newUnsigned("windows", "The app for Windows", "Build the Windows app, unsigned"),
 		ci,
 	)
 	return root
+}
+
+// newBuild makes a build command that writes to an output directory.
+func (d Deps) newBuild(short, long string, build func(env *setup.Env, ctx context.Context, buildNumber, output string) error) *cobra.Command {
+	var buildNumber, output string
+	cmd := &cobra.Command{
+		Use:   "build",
+		Short: short,
+		Long:  long,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			project, err := config.Load(d.Dir)
+			if err != nil {
+				return err
+			}
+			return build(d.env(project), cmd.Context(), buildNumber, output)
+		},
+	}
+	cmd.Flags().StringVar(&buildNumber, "build-number", "", "build number, higher than any before it (default: minutes since 1970)")
+	cmd.Flags().StringVar(&output, "output", "dist", "directory to write to, from the one that has appops.toml")
+	return cmd
+}
+
+// newUnsigned makes the command of a platform that appops only builds for.
+func (d Deps) newUnsigned(target, platform, short string) *cobra.Command {
+	cmd := &cobra.Command{Use: target, Short: platform, Args: cobra.NoArgs}
+	cmd.AddCommand(d.newBuild(short, short+` from the project under [build], into the output
+directory. appops signs and uploads nothing.
+
+The build gets the secrets named under required in appops.toml: from the
+environment when it has any of them, and from Infisical otherwise.`,
+		func(env *setup.Env, ctx context.Context, buildNumber, output string) error {
+			return env.BuildUnsigned(ctx, target, buildNumber, output)
+		}))
+	return cmd
 }
 
 // run sets up the named platforms and the workflow's secrets, or checks every

@@ -29,6 +29,7 @@ type Project struct {
 	Team      Team     `toml:"team"`
 	Infisical Secrets  `toml:"infisical"`
 	GitHub    GitHub   `toml:"github"`
+	Build     Build    `toml:"build"`
 	IOS       *IOS     `toml:"ios"`
 	TVOS      *TVOS    `toml:"tvos"`
 	MacOS     *MacOS   `toml:"macos"`
@@ -74,6 +75,13 @@ type GitHub struct {
 	ConnectionID string `toml:"connection_id"`
 }
 
+// Build names the project that the build commands build for every platform.
+type Build struct {
+	// NSH is the directory of an NSH project. Empty means the one beside
+	// appops.toml, if there is an nsh.json.
+	NSH string `toml:"nsh"`
+}
+
 // IOS is an app on App Store Connect and the targets that are signed with it.
 type IOS struct {
 	Target
@@ -86,8 +94,9 @@ type IOS struct {
 	TestFlightGroup string   `toml:"testflight_group"`
 	Extensions      []Target `toml:"extension"`
 	// MyGo is the directory of the MyGo project that 'ios build' builds.
-	// Workspace or Project, with Scheme, name an Xcode build instead. With none
-	// of them set, a mygo.json or mygo.config.ts beside appops.toml means MyGo.
+	// Workspace or Project, with Scheme, name an Xcode build instead. They win
+	// over [build]. With none of them set, a mygo.json or mygo.config.ts beside
+	// appops.toml means MyGo.
 	MyGo      string `toml:"mygo"`
 	Workspace string `toml:"workspace"`
 	Project   string `toml:"project"`
