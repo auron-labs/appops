@@ -83,11 +83,11 @@ func New(d Deps) *cobra.Command {
 		Long: `Build the app in appops.toml, signed for the App Store, and upload it to
 TestFlight.
 
-Builds with MyGo or NSH, or with Xcode from the workspace or project and scheme
-under [ios], and the tvOS app with the scheme under [tvos]. 'appops ios setup'
-has to have run first.
+Builds with MyGo, NSH or NSGo, or with Xcode from the workspace or project and
+scheme under [ios], and the tvOS app with the scheme under [tvos]. 'appops ios
+setup' has to have run first.
 
-Xcode and NSH builds need a Mac. A MyGo project also builds on Linux, with
+The other builds need a Mac. A MyGo project also builds on Linux, with
 apple-cross-action's tools on PATH and its environment loaded.
 
 The signing secrets come from the environment under their own names when
@@ -128,9 +128,9 @@ needs your Apple Account, and prompts for its password and two-factor code.`,
 
 	macos := &cobra.Command{Use: "macos", Short: "Developer ID and notarization", Args: cobra.NoArgs}
 	macos.AddCommand(d.newBuild("Build the Mac app, signed and notarized, for people to download", `Build the Mac app of the project under [build], for Apple silicon and Intel, sign
-it with the team's Developer ID, have Apple notarize it and write it as a .zip
-file to the output directory. 'appops macos setup' has to have run first. It
-needs a Mac with Xcode.
+it with the team's Developer ID, have Apple notarize it and write it as a .zip or
+.dmg file to the output directory. 'appops macos setup' has to have run first.
+It needs a Mac with Xcode.
 
 The signing secrets come from the environment under their own names when
 MACOS_DEVELOPER_ID_P12_B64 is set, as in a GitHub Actions job, and from Infisical

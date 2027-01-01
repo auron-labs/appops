@@ -4,8 +4,12 @@ package nsh
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/auron-labs/appops/internal/notary"
 	"github.com/auron-labs/appops/internal/run"
 )
 
@@ -33,16 +37,16 @@ func (p *Project) Package(ctx context.Context, target, buildNumber, out string) 
 
 // PackageIOS builds the .ipa in the empty directory out, signed with the
 // keychain's identity and the profiles of the app and its extensions.
-func (p *Project) PackageIOS(ctx context.Context, bundleID, buildNumber, identity string, profiles []string, out string) (ipa string, err error) {
+func (p *Project) PackageIOS(ctx context.Context, bundleID, buildNumber, identity string, profiles map[string]string, out string) (ipa string, err error) {
 	args := make([]string, 0, 11+2*len(profiles))
 	args = append(args, "package", "--target", "ios", "--id", bundleID, "--build", buildNumber, "--sign", identity, "--out", out)
-	for _, profile := range profiles {
+	for _, profile := range slices.Sorted(maps.Values(profiles)) {
 		args = append(args, "--profile", profile)
 	}
 	if err := p.run(ctx, nil, args...); err != nil {
 		return "", err
 	}
-	return only(out, "*.ipa")
+	return built(out, "*.ipa")
 }
 
 // PublishIOS uploads an .ipa to App Store Connect.
@@ -63,7 +67,7 @@ func (p *Project) PackageAndroid(ctx context.Context, pkg, buildNumber, keystore
 		"--keystore", keystore, "--key-alias", alias, "--out", out); err != nil {
 		return "", err
 	}
-	return only(out, "*.aab")
+	return built(out, "*.aab")
 }
 
 // PublishAndroid releases an .aab to a track of Google Play.
@@ -72,29 +76,31 @@ func (p *Project) PublishAndroid(ctx context.Context, aab, pkg, track, serviceAc
 		"publish", "android", aab, "--package", pkg, "--track", track)
 }
 
-// PackageMacOS builds the .app in the empty directory out, for Apple silicon and
-// Intel, signed with the keychain's identity and the hardened runtime. An app
-// that needs no profile has no bundle ID here, and keeps the one in nsh.json. NSH
-// takes no profile for a Mac extension, whose .appex has to hold its own.
-func (p *Project) PackageMacOS(ctx context.Context, bundleID, buildNumber, identity, profile, out string) (app string, err error) {
+// PackageMacOS builds the app in the empty directory out, for Apple silicon and
+// Intel, signed with the keychain's identity and the hardened runtime. NSH leaves
+// notarizing to others, so this does it and returns a .zip. An app that needs no
+// profile has no bundle ID here, and keeps the one in nsh.json. NSH takes no
+// profile for a Mac extension, whose .appex has to hold its own.
+func (p *Project) PackageMacOS(ctx context.Context, bundleID, buildNumber, identity string, profiles map[string]string, key notary.Key, out string) (file string, err error) {
 	args := []string{"package", "--target", "macos", "--arch", "universal", "--build", buildNumber, "--sign", identity, "--out", out}
 	if bundleID != "" {
-		args = append(args, "--id", bundleID, "--profile", profile)
+		args = append(args, "--id", bundleID, "--profile", profiles[bundleID])
 	}
 	if err := p.run(ctx, nil, args...); err != nil {
 		return "", err
 	}
-	return only(out, "*.app")
+	app, err := built(out, "*.app")
+	if err != nil {
+		return "", err
+	}
+	zip := strings.TrimSuffix(app, ".app") + ".zip"
+	return zip, notary.Archive(ctx, p.Run, key, app, zip)
 }
 
-// only returns the one file in dir that the build wrote under a name of its own.
-func only(dir, pattern string) (string, error) {
-	files, err := filepath.Glob(filepath.Join(dir, pattern))
+func built(dir, pattern string) (string, error) {
+	file, err := run.Built(filepath.Join(dir, pattern))
 	if err != nil {
-		return "", fmt.Errorf("finding what nsh built: %w", err)
+		return "", fmt.Errorf("%w: appops needs NSH 0.10.0 or later", err)
 	}
-	if len(files) != 1 {
-		return "", fmt.Errorf("nsh package wrote %d %s files, not one: appops needs NSH 0.10.0 or later", len(files), pattern)
-	}
-	return files[0], nil
+	return file, nil
 }

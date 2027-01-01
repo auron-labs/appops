@@ -77,9 +77,10 @@ type GitHub struct {
 
 // Build names the project that the build commands build for every platform.
 type Build struct {
-	// NSH is the directory of an NSH project. Empty means the one beside
-	// appops.toml, if there is an nsh.json.
-	NSH string `toml:"nsh"`
+	// NSH or NSGo is the directory of a project of that tool. With neither, it is
+	// the one beside appops.toml, if there is an nsh.json or an nsgo.yaml.
+	NSH  string `toml:"nsh"`
+	NSGo string `toml:"nsgo"`
 }
 
 // IOS is an app on App Store Connect and the targets that are signed with it.
@@ -335,6 +336,9 @@ func (p *Project) validate() error {
 		if slices.Contains(p.Infisical.Shared, name) {
 			return fail("%s is under both infisical.shared and infisical.required", name)
 		}
+	}
+	if p.Build.NSH != "" && p.Build.NSGo != "" {
+		return fail("[build] takes nsh or nsgo, not both")
 	}
 	if p.TVOS != nil && p.IOS == nil {
 		return fail("[tvos] is the tvOS build of the app in [ios]: add [ios]")

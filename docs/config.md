@@ -58,11 +58,21 @@ Where the app's release secrets are stored.
 
 ### `[build]`
 
-The project that the build commands build.
+The project that the build commands build. Set one of them at most.
 
 | Setting | Default | |
 | --- | --- | --- |
 | `nsh` | `.` when `nsh.json` is beside `appops.toml` | The directory of the NSH project, for every platform except tvOS. NSH builds iOS and macOS apps on a Mac, Linux apps on Linux and Windows apps on Windows |
+| `nsgo` | `.` when `nsgo.yaml` is beside `appops.toml`, and no `nsh.json` | The directory of the NSGo project, for every platform except tvOS. NSGo builds iOS and macOS apps on a Mac, and the others anywhere |
+
+NSGo makes four extensions for iOS, and finds the profile of each
+[`[[ios.extension]]`](#iosextension) by the end of its bundle ID: `.widgets`,
+`.share`, `.Clip` or `.keyboard`. An App Clip or a keyboard with an `id` of its
+own in `nsgo.yaml` has to keep that ending. NSGo puts no provisioning profile in a
+Mac app that people download, so `appops macos build` refuses an NSGo project with
+`bundle_id` under [`[macos]`](#macos). That build always makes a `.dmg`: it ignores
+`build.skip_installers` and `updates.channel` in `nsgo.yaml`, and the app updates
+itself when `updates.key` is set.
 
 `mygo`, `workspace` and `project` under [`[ios]`](#ios) win over it for iOS.
 
@@ -121,7 +131,7 @@ extension, and adds the tvOS platform to the app record.
 | `entitlements` | none | As for the app in `[ios]` |
 | `capabilities` | none | As for the app in `[ios]` |
 | `secret` | `TVOS_PROVISIONING_PROFILE_B64` | The name the app's tvOS profile is stored under |
-| `scheme` | none | The Xcode scheme that `appops ios build` builds, from the workspace or project in `[ios]`. MyGo and NSH build no tvOS app |
+| `scheme` | none | The Xcode scheme that `appops ios build` builds, from the workspace or project in `[ios]`. Only Xcode builds the tvOS app |
 
 `[[tvos.extension]]` takes the settings of `[[ios.extension]]`, and its profile
 is stored as `TVOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]`

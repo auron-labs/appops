@@ -51,8 +51,8 @@ These hold for every command and every future feature.
    out to `openssl`, `jq`, `keytool` or `security`, other than `security` on a
    Mac.
 10. **Not tied to one build tool.** `appops.toml` is the source of truth. A build
-    tool's configuration (MyGo's `mygo.json`, NSH's `nsh.json`) is read only by
-    `init`, to fill that file in. A build passes the identifier and the build
+    tool's configuration (MyGo's `mygo.json`, NSH's `nsh.json`, NSGo's
+    `nsgo.yaml`) is read only by `init`, to fill that file in. A build passes the identifier and the build
     number to the tool, over the ones in its configuration.
 11. **Automatic first, manual only where the platform forces it.** When Apple or
     Google offers no API (creating a Play app, some capabilities), say exactly
@@ -62,17 +62,17 @@ These hold for every command and every future feature.
 
 | Command | Does |
 | --- | --- |
-| `init` | Writes `appops.toml`, from `mygo.json`, `nsh.json` or `--id` and `--name`, and from the secrets the workflows name. It does not reach Infisical |
+| `init` | Writes `appops.toml`, from `mygo.json`, `nsh.json`, `nsgo.yaml` or `--id` and `--name`, and from the secrets the workflows name. It does not reach Infisical |
 | `doctor` | Checks the tools, the Infisical login and instance, the app's project, the GitHub connection and the team's project |
 | `check` | Runs every configured platform's steps without changing anything |
 | `setup` | The workflow's shared and required secrets, and the sync, for any project with a GitHub repository |
 | `ios setup` | For iOS, and tvOS when configured: bundle IDs, capabilities, App Groups, certificate, profiles, app record, TestFlight group and testers, secrets, sync |
 | `macos setup` | Developer ID certificate, notarization key, secrets, sync, and for an app with a `bundle_id`: bundle IDs, capabilities, profiles |
 | `android setup` | Upload keystore, service account, Play access check, secrets, sync |
-| `ios build` | Builds the iOS app with MyGo, NSH or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight. On Linux, the MyGo iOS app only |
-| `android build` | Builds the Android app with NSH, signed with the upload keystore, and releases it to a track of Google Play |
-| `macos build` | Builds the Mac app with NSH, signed with the Developer ID, and has Apple notarize it |
-| `web build`, `linux build`, `windows build` | Build the app with NSH. Nothing is signed or uploaded |
+| `ios build` | Builds the iOS app with MyGo, NSH, NSGo or Xcode, and the tvOS app with Xcode, and uploads them to TestFlight. On Linux, the MyGo iOS app only |
+| `android build` | Builds the Android app with NSH or NSGo, signed with the upload keystore, and releases it to a track of Google Play |
+| `macos build` | Builds the Mac app with NSH or NSGo, signed with the Developer ID, and has Apple notarize it |
+| `web build`, `linux build`, `windows build` | Build the app with NSH or NSGo. Nothing is signed or uploaded |
 | `android listing` | Publishes the Play store listing's text and images from the project's files |
 | `ci install` | On a GitHub Actions runner, installs what a job signs and uploads with from the repository's secrets. The action in `action.yml` runs it |
 
@@ -135,6 +135,8 @@ change to it replaces both profiles.
   uploads with `--no-wait`: without it, `nsh publish ios` goes on to edit the App
   Store version and listing. It finds the app by `ASC_APP_ID`, which its build
   therefore needs too.
+- **NSGo** takes them as arguments too, with a flag for each of the extensions it
+  can make. It runs as the `go tool nsgo` of the project's module, like MyGo.
 - The build tool never gets the stored signing secrets in its environment, those
   of other platforms included. The exception is MyGo on Linux, which takes the
   certificate's password only from `MYGO_IOS_CERTIFICATE_PASSWORD`.
@@ -146,13 +148,16 @@ build goes to the output directory.
 
 - **Which project**: the one under `[build]`, or the one beside `appops.toml`.
   For iOS, the settings under `[ios]` come first. MyGo builds only iOS here.
+- **Which tool**: each is a `buildTool` in `internal/setup`, with a package of its
+  own. A step does not depend on which one it has.
 - **Android**: the bundle is in the output directory before the release starts,
   because Google Play takes an app's first one only by hand. Uploading needs the
   Play service account; the keystore's password goes to the build tool in a
-  variable of its own.
+  variable of its own. NSGo finds the native debug symbols beside the bundle it
+  built, so that one is released, not the copy.
 - **macOS**: the app is built for both architectures with the hardened runtime.
-  appops has it notarized with the API key, staples the ticket to the app and
-  then writes the `.zip`. An app that Apple rejects fails with Apple's log and
+  appops has an NSH app notarized with the API key, staples the ticket to the app
+  and then writes the `.zip`. NSGo does all that itself for its `.dmg`. An app that Apple rejects fails with Apple's log and
   leaves nothing in the output directory.
 - **Web, Linux and Windows**: appops has nothing to sign them with. They need no
   Infisical unless the project has `required` secrets that the environment lacks.

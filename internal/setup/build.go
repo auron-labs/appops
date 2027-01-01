@@ -5,7 +5,6 @@ import (
 	"crypto/sha1" //nolint:gosec // how macOS names a signing identity
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/auron-labs/appops/internal/infisical"
 	"github.com/auron-labs/appops/internal/keychain"
 	"github.com/auron-labs/appops/internal/mygo"
-	"github.com/auron-labs/appops/internal/nsh"
 	"github.com/auron-labs/appops/internal/xcode"
 )
 
@@ -43,14 +41,15 @@ type signing struct {
 }
 
 // Build builds the app for the App Store and uploads it to TestFlight: with
-// MyGo, on macOS or Linux, or on macOS with NSH, or with Xcode for iOS and tvOS.
+// MyGo, on macOS or Linux, or on macOS with the project under [build], or with
+// Xcode for iOS and tvOS.
 // The signing files last as long as the run.
 func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	cfg := e.Config.IOS
 	if cfg == nil {
 		return fmt.Errorf("%s has no [ios]", config.FileName)
 	}
-	mygoDir, nshDir, err := e.iosProject()
+	mygoDir, app, err := e.iosProject()
 	if err != nil {
 		return err
 	}
@@ -59,8 +58,8 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 		if mygoDir != "" {
 			return fmt.Errorf("MyGo builds no tvOS app: remove [tvos] from %s, or build both with Xcode", config.FileName)
 		}
-		if nshDir != "" {
-			return fmt.Errorf("NSH builds no tvOS app: remove [tvos] from %s, or build both with Xcode", config.FileName)
+		if app != nil {
+			return fmt.Errorf("appops builds no tvOS app with %s: remove [tvos] from %s, or build both with Xcode", app.tool, config.FileName)
 		}
 		if tv.Scheme == "" {
 			return fmt.Errorf("set scheme under [tvos] in %s to the Xcode scheme of the tvOS app", config.FileName)
@@ -73,7 +72,7 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	buildNumber = e.buildNumber(buildNumber)
 
 	var extra []string
-	if nshDir != "" {
+	if app != nil && app.tool == "NSH" {
 		extra = []string{"ASC_APP_ID"}
 	}
 	s, cleanup, err := e.prepareSigning(ctx, distribution, platforms, extra...)
@@ -86,8 +85,8 @@ func (e *Env) Build(ctx context.Context, buildNumber string) (err error) {
 	switch {
 	case mygoDir != "":
 		return e.buildMyGo(ctx, s, mygoDir, buildNumber)
-	case nshDir != "":
-		return e.buildNSH(ctx, s, nshDir, buildNumber)
+	case app != nil:
+		return e.buildIOS(ctx, s, app, buildNumber)
 	}
 	return e.buildXcode(ctx, s, platforms, buildNumber)
 }
@@ -101,25 +100,25 @@ func (e *Env) buildNumber(given string) string {
 	return strconv.FormatInt(e.Now().Unix()/60, 10)
 }
 
-// iosProject is the directory of the MyGo or the NSH project that the iOS app is
-// built from. Both are "" for an Xcode build.
-func (e *Env) iosProject() (mygoDir, nshDir string, err error) {
+// iosProject is the directory of the MyGo project, or else the project under
+// [build], that the iOS app is built from. An Xcode build has neither.
+func (e *Env) iosProject() (mygoDir string, app *project, err error) {
 	cfg := e.Config.IOS
 	switch {
 	case cfg.MyGo != "":
-		return e.Config.Path(cfg.MyGo), "", nil
+		return e.Config.Path(cfg.MyGo), nil, nil
 	case cfg.Workspace == "" && cfg.Project == "":
-		if e.Config.Build.NSH == "" && e.isMyGo() {
-			return e.Config.Dir, "", nil
+		if e.Config.Build == (config.Build{}) && e.isMyGo() {
+			return e.Config.Dir, nil, nil
 		}
-		if dir := e.nshDir(); dir != "" {
-			return "", dir, nil
+		if app := e.findProject(); app != nil {
+			return "", app, nil
 		}
-		return "", "", fmt.Errorf("say what to build in %s: under [ios], workspace or project with scheme for Xcode, or mygo with the MyGo project's directory; or under [build], nsh with the NSH project's directory", config.FileName)
+		return "", nil, fmt.Errorf("say what to build in %s: under [ios], workspace or project with scheme for Xcode, or mygo with the MyGo project's directory; or under [build], nsh or nsgo with that project's directory", config.FileName)
 	case cfg.Scheme == "":
-		return "", "", fmt.Errorf("set scheme under [ios] in %s to the Xcode scheme of the app", config.FileName)
+		return "", nil, fmt.Errorf("set scheme under [ios] in %s to the Xcode scheme of the app", config.FileName)
 	}
-	return "", "", nil
+	return "", nil, nil
 }
 
 // isMyGo reports whether a MyGo project is beside appops.toml.
@@ -130,29 +129,6 @@ func (e *Env) isMyGo() bool {
 func (e *Env) hasFile(name string) bool {
 	_, err := os.Stat(e.Config.Path(name))
 	return err == nil
-}
-
-// nshDir is the directory of the NSH project, or "" when there is none.
-func (e *Env) nshDir() string {
-	switch {
-	case e.Config.Build.NSH != "":
-		return e.Config.Path(e.Config.Build.NSH)
-	case e.hasFile("nsh.json"):
-		return e.Config.Dir
-	}
-	return ""
-}
-
-// project is the one that every platform except iOS and tvOS is built from.
-func (e *Env) project() (*nsh.Project, error) {
-	dir := e.nshDir()
-	if dir == "" {
-		if e.isMyGo() {
-			return nil, errors.New("appops builds only the iOS app of a MyGo project: use 'go tool mygo build' for the others")
-		}
-		return nil, fmt.Errorf("say what to build in %s: nsh under [build], with the NSH project's directory", config.FileName)
-	}
-	return &nsh.Project{Run: e.Run, Dir: dir, Unset: e.signingNames()}, nil
 }
 
 // signingSecrets returns what looks up the secrets that a platform signs and
@@ -338,15 +314,24 @@ func (e *Env) buildMyGo(ctx context.Context, s *signing, dir, buildNumber string
 	return nil
 }
 
-func (e *Env) buildNSH(ctx context.Context, s *signing, dir, buildNumber string) error {
-	project := &nsh.Project{Run: e.Run, Dir: dir, Env: s.env, Unset: s.unset}
+// profilePaths is where the profile of each of a platform's targets is, by its
+// bundle ID.
+func (e *Env) profilePaths(s *signing, platform config.Platform) map[string]string {
+	paths := map[string]string{}
+	for _, target := range e.Config.Targets(platform) {
+		paths[target.BundleID] = s.profiles[target.Secret]
+	}
+	return paths
+}
+
+func (e *Env) buildIOS(ctx context.Context, s *signing, app *project, buildNumber string) error {
+	tool := e.open(app, s.env)
 	e.Report.Section("iOS build " + buildNumber)
-	profiles := slices.Sorted(maps.Values(s.profiles))
-	ipa, err := project.PackageIOS(ctx, e.Config.IOS.BundleID, buildNumber, s.identity, profiles, filepath.Join(s.work, "out"))
+	ipa, err := tool.PackageIOS(ctx, e.Config.IOS.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformIOS), filepath.Join(s.work, "out"))
 	if err != nil {
 		return err
 	}
-	if err := project.PublishIOS(ctx, ipa, s.appID, s.keyPath, s.keyID, s.issuerID); err != nil {
+	if err := tool.PublishIOS(ctx, ipa, s.appID, s.keyPath, s.keyID, s.issuerID); err != nil {
 		return err
 	}
 	e.Report.Didf("uploaded the iOS build %s to TestFlight", buildNumber)
