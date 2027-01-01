@@ -59,7 +59,7 @@ func (p *Project) PackageIOS(ctx context.Context, bundleID, buildNumber, identit
 		if target != bundleID {
 			name := strings.ToLower(target[strings.LastIndex(target, ".")+1:])
 			if flag = profileFlags[name]; flag == "" {
-				return "", fmt.Errorf("NSGo makes no extension like %s: the bundle IDs of its extensions end in .widgets, .share, .Clip or .keyboard", target)
+				return "", fmt.Errorf("appops cannot tell which of NSGo's extensions %s is: it knows them by the ends of their default bundle IDs, .widgets, .share, .Clip and .keyboard", target)
 			}
 		}
 		args = append(args, flag, profile)
@@ -67,7 +67,7 @@ func (p *Project) PackageIOS(ctx context.Context, bundleID, buildNumber, identit
 	if err := p.build(ctx, nil, "ios", buildNumber, out, args...); err != nil {
 		return "", err
 	}
-	return run.Built(filepath.Join(out, "releases", "*.ipa"))
+	return built(out, "*.ipa")
 }
 
 // PublishIOS uploads an .ipa to App Store Connect and waits until Apple has
@@ -85,7 +85,7 @@ func (p *Project) PackageAndroid(ctx context.Context, pkg, buildNumber, keystore
 		"-channel", "store", "-id", pkg, "-keystore", keystore, "-key-alias", alias); err != nil {
 		return "", err
 	}
-	return run.Built(filepath.Join(out, "releases", "*.aab"))
+	return built(out, "*.aab")
 }
 
 // PublishAndroid releases an .aab to a track of Google Play. NSGo takes the
@@ -102,8 +102,19 @@ func (p *Project) PackageMacOS(ctx context.Context, _, buildNumber, identity str
 		return "", errors.New("NSGo puts a provisioning profile only in Mac App Store builds, so this app cannot use a capability that needs one: remove bundle_id under [macos]")
 	}
 	env := []string{"NSGO_NOTARY_KEY=" + key.Path, "NSGO_NOTARY_KEY_ID=" + key.ID, "NSGO_NOTARY_ISSUER=" + key.IssuerID}
-	if err := p.build(ctx, env, "macos_universal", buildNumber, out, "-installers", "-sign", identity); err != nil {
+	// The empty values are for an nsgo.yaml that skips the Mac installer, or whose
+	// channel is an app store or Steam: NSGo then writes no .dmg. Without a channel
+	// it takes direct for an app with an update key, and none otherwise.
+	if err := p.build(ctx, env, "macos_universal", buildNumber, out, "-installers", "-skip-installers=", "-channel=", "-sign", identity); err != nil {
 		return "", err
 	}
-	return run.Built(filepath.Join(out, "releases", "*.dmg"))
+	return built(out, "*.dmg")
+}
+
+func built(out, pattern string) (string, error) {
+	file, err := run.Built(filepath.Join(out, "releases", pattern))
+	if err != nil {
+		return "", fmt.Errorf("%w: appops needs NSGo 0.6.0 or later", err)
+	}
+	return file, nil
 }

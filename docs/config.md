@@ -67,9 +67,12 @@ The project that the build commands build. Set one of them at most.
 
 NSGo makes four extensions for iOS, and finds the profile of each
 [`[[ios.extension]]`](#iosextension) by the end of its bundle ID: `.widgets`,
-`.share`, `.Clip` or `.keyboard`. It puts no provisioning profile in a Mac app
-that people download, so `appops macos build` refuses an NSGo project with
-`bundle_id` under [`[macos]`](#macos).
+`.share`, `.Clip` or `.keyboard`. An App Clip or a keyboard with an `id` of its
+own in `nsgo.yaml` has to keep that ending. NSGo puts no provisioning profile in a
+Mac app that people download, so `appops macos build` refuses an NSGo project with
+`bundle_id` under [`[macos]`](#macos). That build always makes a `.dmg`: it ignores
+`build.skip_installers` and `updates.channel` in `nsgo.yaml`, and the app updates
+itself when `updates.key` is set.
 
 `mygo`, `workspace` and `project` under [`[ios]`](#ios) win over it for iOS.
 

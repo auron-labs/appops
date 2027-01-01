@@ -257,6 +257,47 @@ func TestMacOSBuildRefusesAProfileThatNSGoCannotEmbed(t *testing.T) {
 	left()
 }
 
+func TestMacOSBuildIsADownloadWhateverElseAnNSGoProjectBuilds(t *testing.T) {
+	for name, settings := range map[string]string{
+		"no Mac installers": "build:\n  skip_installers: [macos]\n",
+		"app stores":        "updates:\n  channel: store\n",
+		"Steam":             "updates:\n  channel: steam\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dir := shipped(t, w, "nsgo = \"app\"\n")
+			writeFiles(t, dir, map[string]string{"app/nsgo.yaml": tools["nsgo"].config + settings})
+			mac(t, w)
+			if out, err := appops(w, dir, "macos", "build"); err != nil {
+				t.Errorf("macos build: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestIOSBuildGivesEachNSGoExtensionItsProfile(t *testing.T) {
+	w := newWorld(t)
+	dir := project(t, omnom+` # with .share
+
+[[ios.extension]]
+bundle_id = "com.auronlabs.omnom.widgets"
+
+[[ios.extension]]
+bundle_id = "com.auronlabs.omnom.Clip"
+
+[[ios.extension]]
+bundle_id = "com.auronlabs.omnom.keyboard"
+`)
+	writeFiles(t, dir, map[string]string{"nsgo.yaml": tools["nsgo"].config})
+	if out, err := appops(w, dir, "ios", "setup"); err != nil {
+		t.Fatalf("ios setup: %v\n%s", err, out)
+	}
+	mac(t, w)
+	if out, err := appops(w, dir, "ios", "build"); err != nil {
+		t.Errorf("ios build: %v\n%s", err, out)
+	}
+}
+
 func TestIOSBuildRefusesAnExtensionThatNSGoDoesNotMake(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, omnom+"\n[[ios.extension]]\nbundle_id = \"com.auronlabs.omnom.intents\"\n")
