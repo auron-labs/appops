@@ -133,10 +133,11 @@ change to it replaces both profiles.
   reads them from `APPOPS_BUILD_NUMBER` and `APPOPS_IOS_PROFILE`.
 - **NSH** takes the identity, every profile and the build number as arguments. It
   uploads with `--no-wait`: without it, `nsh publish ios` goes on to edit the App
-  Store version and listing.
-- The build tool never gets the stored signing secrets in its environment. The
-  exception is MyGo on Linux, which takes the certificate's password only from
-  `MYGO_IOS_CERTIFICATE_PASSWORD`.
+  Store version and listing. It finds the app by `ASC_APP_ID`, which its build
+  therefore needs too.
+- The build tool never gets the stored signing secrets in its environment, those
+  of other platforms included. The exception is MyGo on Linux, which takes the
+  certificate's password only from `MYGO_IOS_CERTIFICATE_PASSWORD`.
 
 ### The other builds
 

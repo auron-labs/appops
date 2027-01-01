@@ -166,7 +166,9 @@ entitlements = "macos/App.entitlements"
 `[[macos.extension]]` takes the settings of `[[ios.extension]]`, for each
 extension that needs a profile, and its profile is stored as
 `MACOS_<NAME>_PROVISIONING_PROFILE_B64`. `app_groups` in `[ios]` does not apply
-to macOS.
+to macOS. NSH embeds only the app's profile in a Mac app, so an extension's
+`.appex` needs its own inside before `appops macos build` runs, as
+`Contents/embedded.provisionprofile`.
 
 When `[ios]` has the same `bundle_id`, turning on a capability for one platform
 makes the other's profiles invalid. The run says so: run the other platform's

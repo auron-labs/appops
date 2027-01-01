@@ -235,5 +235,17 @@ func detectNSH(dir string) (app, error) {
 	if err := json.Unmarshal(data, &nsh); err != nil {
 		return app{}, fmt.Errorf("nsh.json: %w", err)
 	}
-	return app{Name: nsh.Name, IOS: nsh.ID, Android: nsh.ID}, nil
+	return app{Name: nsh.Name, IOS: nsh.ID, Android: androidID(nsh.ID)}, nil
+}
+
+// androidID is the package name that NSH publishes an app under when its bundle
+// ID has a hyphen, or a part that starts with a digit: Android allows neither.
+func androidID(id string) string {
+	parts := strings.Split(strings.ReplaceAll(id, "-", "_"), ".")
+	for i, part := range parts {
+		if part != "" && part[0] >= '0' && part[0] <= '9' {
+			parts[i] = "a" + part
+		}
+	}
+	return strings.Join(parts, ".")
 }

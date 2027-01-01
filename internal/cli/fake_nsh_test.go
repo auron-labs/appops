@@ -186,6 +186,9 @@ func (w *world) nsh(cmd run.Cmd) error {
 		if w.goos != "darwin" || !w.signsWith(flags["sign"]) {
 			return fail("codesign failed: %s: no identity found", flags["sign"])
 		}
+		if len(profiles) > 1 {
+			return fail("a macOS package takes one --profile, the app's")
+		}
 		if app.Bundles, err = w.signedFor("MAC_APP_DIRECT", profiles); err != nil {
 			return fail("%v", err)
 		}

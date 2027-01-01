@@ -25,13 +25,12 @@ func (e *Env) BuildAndroid(ctx context.Context, buildNumber, track, output strin
 	if err != nil {
 		return err
 	}
-	needed := []string{"ANDROID_KEYSTORE_B64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "PLAY_SERVICE_ACCOUNT_B64"}
-	secret, required, err := e.signingSecrets(ctx, "android", needed...)
+	secret, required, err := e.signingSecrets(ctx, "android", androidSecrets...)
 	if err != nil {
 		return err
 	}
 	buildNumber = e.buildNumber(buildNumber)
-	project.Env, project.Unset = required, append(project.Unset, needed...)
+	project.Env = required
 
 	work, err := os.MkdirTemp("", "appops-build-")
 	if err != nil {
@@ -81,10 +80,10 @@ func (e *Env) BuildMacOS(ctx context.Context, buildNumber, output string) (err e
 		return err
 	}
 	defer func() { err = errors.Join(err, cleanup()) }()
-	project.Env, project.Unset = s.env, s.unset
+	project.Env = s.env
 
 	e.Report.Section("macOS build " + buildNumber)
-	app, err := project.PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, e.profilePaths(s, config.PlatformMacOS), filepath.Join(s.work, "out"))
+	app, err := project.PackageMacOS(ctx, cfg.BundleID, buildNumber, s.identity, s.profiles[cfg.Secret], filepath.Join(s.work, "out"))
 	if err != nil {
 		return err
 	}
