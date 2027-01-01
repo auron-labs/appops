@@ -27,13 +27,17 @@ func TestMacOSBuildMakesAnAppOfABloodProgram(t *testing.T) {
 	}
 	left := mac(t, w)
 
-	out, err := appops(w, dir, "macos", "build", "--build-number", "42")
-	if err != nil {
-		t.Fatalf("macos build: %v\n%s", err, out)
-	}
-	app, err := readApp(filepath.Join(dir, "dist", "Omnom Recipes.zip"))
-	if err != nil || app.ID != "com.auronlabs.omnom.mac" || app.Build != "42" || !app.Stapled {
-		t.Errorf("the archive holds %+v, %v", app, err)
+	// The app needs what its program does: Blood takes no 13.0.
+	for target, needs := range map[string]string{"13.0": "15.0.0", "14.4": "14.4.0"} {
+		t.Setenv("MACOSX_DEPLOYMENT_TARGET", target)
+		out, err := appops(w, dir, "macos", "build", "--build-number", "42")
+		if err != nil {
+			t.Fatalf("macos build: %v\n%s", err, out)
+		}
+		app, err := readApp(filepath.Join(dir, "dist", "Omnom Recipes.zip"))
+		if err != nil || app.ID != "com.auronlabs.omnom.mac" || app.Build != "42" || app.Needs != needs || !app.Stapled {
+			t.Errorf("for macOS %s the archive holds %+v, %v", target, app, err)
+		}
 	}
 	for name := range w.folders["app-project|prod|/testflight"] {
 		if w.buildEnv[name] != "" {
@@ -46,7 +50,7 @@ func TestMacOSBuildMakesAnAppOfABloodProgram(t *testing.T) {
 func TestDesktopBuildsCompileABloodProgram(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, bloodConfig)
-	writeFiles(t, dir, map[string]string{"workspace.blood": "", "dist/keep": ""})
+	writeFiles(t, dir, map[string]string{"workspace.blood": ""})
 	w.goos = "linux"
 	for target, want := range map[string]struct{ file, target string }{
 		"linux":   {"omnom.desktop", "linux"},
@@ -65,12 +69,24 @@ func TestWebBuildRunsTheProgramOfABloodProject(t *testing.T) {
 	w := newWorld(t)
 	dir := project(t, bloodConfig)
 	site := filepath.Join(dir, "site")
+	// Another build is there already.
+	writeFiles(t, dir, map[string]string{"site/omnom.desktop": "", "site/index.html": "41"})
 	w.programs = map[string]func() error{"build.sh": func() error { return nil }}
 	if _, err := appops(w, dir, "web", "build", "--output", "site"); err == nil || !strings.Contains(err.Error(), "APPOPS_OUTPUT") {
 		t.Errorf("want it to say where the website has to go, got %v", err)
 	}
 
+	secrets := []string{"IOS_DISTRIBUTION_P12_PASSWORD", "ANDROID_KEYSTORE_PASSWORD", "ASC_PRIVATE_KEY_B64"}
+	for _, name := range secrets {
+		t.Setenv(name, "secret")
+	}
+	left := noSigningFiles(t)
 	w.programs["build.sh"] = func() error {
+		for _, name := range secrets {
+			if w.buildEnv[name] != "" {
+				t.Errorf("the program saw %s", name)
+			}
+		}
 		return os.WriteFile(filepath.Join(w.buildEnv["APPOPS_OUTPUT"], "index.html"), []byte(w.buildEnv["APPOPS_BUILD_NUMBER"]), 0o600)
 	}
 	if out, err := appops(w, dir, "web", "build", "--output", "site", "--build-number", "42"); err != nil {
@@ -79,6 +95,10 @@ func TestWebBuildRunsTheProgramOfABloodProject(t *testing.T) {
 	if page, err := os.ReadFile(filepath.Join(site, "index.html")); err != nil || string(page) != "42" {
 		t.Errorf("the website holds %q, %v", page, err)
 	}
+	if !fileExists(filepath.Join(site, "omnom.desktop")) {
+		t.Error("it removed the other build")
+	}
+	left()
 }
 
 func TestIOSBuildMakesTheBloodLibraryFirst(t *testing.T) {

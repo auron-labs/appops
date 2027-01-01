@@ -4,12 +4,13 @@
 package blood
 
 import (
-	"cmp"
 	"context"
+	"debug/macho"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func (p *Project) RunProgram(ctx context.Context, path string, env ...string) er
 
 // Package builds the website with the project's program, or the executable for
 // linux or windows, into out.
-func (p *Project) Package(ctx context.Context, target, buildNumber, out string) error {
+func (p *Project) Package(ctx context.Context, target, buildNumber, out string) (err error) {
 	if target != "web" {
 		pkg, err := p.desktop(ctx)
 		if err != nil {
@@ -69,18 +70,28 @@ func (p *Project) Package(ctx context.Context, target, buildNumber, out string) 
 	if p.Web == "" {
 		return errors.New("Blood compiles an app to WebAssembly but makes no website around it: set web under [build.blood] to the program that builds yours")
 	}
-	if err := os.MkdirAll(out, 0o750); err != nil {
-		return fmt.Errorf("making the output directory: %w", err)
+	// Not straight into out, where an earlier build would pass for this one.
+	site, err := os.MkdirTemp("", "appops-build-")
+	if err != nil {
+		return fmt.Errorf("making a directory for the website: %w", err)
 	}
-	if err := p.RunProgram(ctx, p.Web, "APPOPS_OUTPUT="+out, "APPOPS_BUILD_NUMBER="+buildNumber); err != nil {
+	defer func() { err = errors.Join(err, os.RemoveAll(site)) }()
+	if err := p.RunProgram(ctx, p.Web, "APPOPS_OUTPUT="+site, "APPOPS_BUILD_NUMBER="+buildNumber); err != nil {
 		return err
 	}
-	files, err := os.ReadDir(out)
+	wrote := false
+	err = fs.WalkDir(os.DirFS(site), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		wrote = true
+		return copyFile(filepath.Join(site, name), filepath.Join(out, name))
+	})
 	if err != nil {
-		return fmt.Errorf("reading the website: %w", err)
+		return fmt.Errorf("writing the website to %s: %w", out, err)
 	}
-	if len(files) == 0 {
-		return fmt.Errorf("%s wrote nothing to %s: it has to write the website to the directory in APPOPS_OUTPUT", p.Web, out)
+	if !wrote {
+		return fmt.Errorf("%s wrote no website: it has to write it to the directory in APPOPS_OUTPUT", p.Web)
 	}
 	return nil
 }
@@ -137,7 +148,12 @@ func (p *Project) PackageMacOS(ctx context.Context, _, buildNumber, identity str
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o755); err != nil { //nolint:gosec // an app is for every user of a Mac
 		return "", fmt.Errorf("making the app: %w", err)
 	}
-	if err := p.compile(ctx, pkg.Entry, "macos-arm64", filepath.Join(contents, "MacOS", pkg.Name)); err != nil {
+	program := filepath.Join(contents, "MacOS", pkg.Name)
+	if err := p.compile(ctx, pkg.Entry, "macos-arm64", program); err != nil {
+		return "", err
+	}
+	needs, err := minimumMacOS(program)
+	if err != nil {
 		return "", err
 	}
 
@@ -149,8 +165,7 @@ func (p *Project) PackageMacOS(ctx context.Context, _, buildNumber, identity str
 		{"CFBundleExecutable", pkg.Name},
 		{"CFBundleShortVersionString", pkg.Version},
 		{"CFBundleVersion", buildNumber},
-		// What Blood builds for, unless this says otherwise.
-		{"LSMinimumSystemVersion", cmp.Or(os.Getenv("MACOSX_DEPLOYMENT_TARGET"), "15.0")},
+		{"LSMinimumSystemVersion", needs},
 	}
 	copies := map[string]string{}
 	if p.Mac.Icon != "" {
@@ -178,6 +193,24 @@ func (p *Project) PackageMacOS(ctx context.Context, _, buildNumber, identity str
 	}
 	zip := strings.TrimSuffix(app, ".app") + ".zip"
 	return zip, notary.Archive(ctx, p.Run, key, app, zip)
+}
+
+// minimumMacOS is the oldest macOS that a program runs on. The program itself
+// says so: Blood ignores some values of MACOSX_DEPLOYMENT_TARGET.
+func minimumMacOS(program string) (string, error) {
+	file, err := macho.Open(program)
+	if err != nil {
+		return "", fmt.Errorf("reading the program that Blood built: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	const buildVersion = 0x32 // LC_BUILD_VERSION: the command, its size, the platform and the version
+	for _, load := range file.Loads {
+		if raw := load.Raw(); len(raw) >= 16 && file.ByteOrder.Uint32(raw) == buildVersion {
+			version := file.ByteOrder.Uint32(raw[12:])
+			return fmt.Sprintf("%d.%d.%d", version>>16, version>>8&0xff, version&0xff), nil
+		}
+	}
+	return "", errors.New("the program that Blood built does not say which macOS it needs")
 }
 
 func copyFile(from, to string) error {

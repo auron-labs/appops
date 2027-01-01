@@ -155,7 +155,8 @@ build goes to the output directory.
   Play service account; the keystore's password goes to the build tool in a
   variable of its own. NSGo finds the native debug symbols beside the bundle it
   built, so that one is released, not the copy.
-- **macOS**: the app is built for both architectures with the hardened runtime.
+- **macOS**: the app is built for both architectures, or for Apple silicon alone
+  with Blood, with the hardened runtime.
   appops has an NSH app notarized with the API key, staples the ticket to the app
   and then writes the `.zip`. NSGo does all that itself for its `.dmg`. An app that Apple rejects fails with Apple's log and
   leaves nothing in the output directory.

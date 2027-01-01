@@ -20,6 +20,7 @@ type fakeApp struct {
 	ID      string   `json:"id"`
 	Build   string   `json:"build"`
 	Bundles []string `json:"bundles,omitempty"` // that a profile covers
+	Needs   string   `json:"needs,omitempty"`   // the oldest macOS
 	Stapled bool     `json:"stapled,omitempty"`
 }
 

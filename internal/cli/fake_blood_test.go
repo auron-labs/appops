@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"debug/macho"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -38,7 +40,21 @@ func (w *world) blood(cmd run.Cmd) ([]byte, error) {
 	if target == "" {
 		target = w.goos
 	}
-	return nil, os.WriteFile(argument(cmd.Args, "-o"), []byte(target), 0o700)
+	file := argument(cmd.Args, "-o")
+	program := []byte(target)
+	if target == "macos-arm64" {
+		// A Mach-O header and the load command that says which macOS it needs.
+		// Blood ignores a MACOSX_DEPLOYMENT_TARGET below 14.4.
+		needs := uint32(15 << 16)
+		if w.buildEnv["MACOSX_DEPLOYMENT_TARGET"] == "14.4" {
+			needs = 14<<16 | 4<<8
+		}
+		program, _ = binary.Append(nil, binary.LittleEndian, []uint32{
+			macho.Magic64, uint32(macho.CpuArm64), 0, uint32(macho.TypeExec), 1, 24, 0, 0,
+			0x32, 24, 1, needs, needs, 0,
+		})
+	}
+	return nil, errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, program, 0o700))
 }
 
 // readBundle reads a signed .app, from the Info.plist that macOS would.
@@ -55,7 +71,7 @@ func readBundle(app string) (fakeApp, error) {
 		return fakeApp{}, errors.New("code object is not signed at all")
 	}
 	_, err = os.Stat(filepath.Join(contents, "CodeResources"))
-	return fakeApp{ID: info["CFBundleIdentifier"], Build: info["CFBundleVersion"], Stapled: err == nil}, nil
+	return fakeApp{ID: info["CFBundleIdentifier"], Build: info["CFBundleVersion"], Needs: info["LSMinimumSystemVersion"], Stapled: err == nil}, nil
 }
 
 // readPlist reads the strings of a property list.
@@ -86,10 +102,11 @@ func (w *world) signBundle(args []string) error {
 	if err != nil {
 		return err
 	}
-	executable, err := os.ReadFile(filepath.Join(contents, "MacOS", info["CFBundleExecutable"]))
-	if err != nil || string(executable) != "macos-arm64" {
+	executable, err := macho.Open(filepath.Join(contents, "MacOS", info["CFBundleExecutable"]))
+	if err != nil {
 		return fmt.Errorf("code object is not for macOS: %w", err)
 	}
+	_ = executable.Close()
 	if argument(args, "--options") != "runtime" || !slices.Contains(args, "--timestamp") {
 		w.t.Error("Apple notarizes only an app with the hardened runtime and a secure timestamp")
 	}

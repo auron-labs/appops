@@ -74,6 +74,9 @@ Mac app that people download, so `appops macos build` refuses an NSGo project wi
 `build.skip_installers` and `updates.channel` in `nsgo.yaml`, and the app updates
 itself when `updates.key` is set.
 
+`mygo`, `workspace` and `project` under [`[ios]`](#ios) win over `nsh` and `nsgo`
+for iOS.
+
 #### `[build.blood]`
 
 A [Blood](../README.md#blood) app, whose `package.blood` or `workspace.blood` is
@@ -88,8 +91,6 @@ beside `appops.toml`. Set the ones for the platforms it ships on.
 
 appops runs the two programs themselves, without a shell, so a script has to be
 executable.
-
-`mygo`, `workspace` and `project` under [`[ios]`](#ios) win over it for iOS.
 
 ### `[ios]`
 
